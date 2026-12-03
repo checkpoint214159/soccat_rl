@@ -13,4 +13,7 @@
     <light pos="0 0 3.5" dir="0 0 -1" directional="true"/>
     <geom name="floor" size="0 0 0.05" type="plane" material="groundplane" contype="1" conaffinity="1"/>
   </worldbody>
+  <keyframe>
+    <key name="STAND" qpos="0 0 0.1125 1 0 0 0 0 0 -0.3931 -0.8 -0.4069 0 0 0.3931 0.8 0.4069 0 0 0 0 0 0" ctrl="0 0 -0.3931 -0.8 -0.4069 0 0 0.3931 0.8 0.4069 0 0 0 0 0 0"/>
+  </keyframe>
 </mujoco>

@@ -1,0 +1,89 @@
+# GENERATED COPY of the umbrella repo's robot.yaml (tools/sync_sim.py). Edit the original.
+# SoCCat robot description. Single source of truth for the sim (MJCF build),
+# the runtime config and the bring-up tools. Edit here, then run
+#   uv run tools/sync_sim.py
+# to copy it (and hardware/stl) into soccat_rl and rebuild the MJCF.
+#
+# Frame B (trunk_base), zero pose: x forward, y left, z up. Lengths mm, angles deg.
+# Every joint axis is parallel to a B axis at the zero pose.
+# Joint index in sim/policy = servo id - 1.
+# source: v0.1 = soccat_motor_layout.pdf, inferred = read off v0.8 STLs (verify vs STEP).
+
+model: v0.8
+
+joints:
+  - {id: 1,  name: left_hip_yaw,         parent: trunk_base,          axis: [0, 0, -1], point: [6.0, 17.5, -5.0],    range: [-25, 30],   source: v0.1}
+  - {id: 2,  name: left_hip_roll,        parent: left_hip_yaw,        axis: [1, 0, 0],  point: [22.5, 17.5, -17.5],  range: [-22, 22],   source: v0.1}
+  - {id: 3,  name: left_hip_pitch,       parent: left_hip_roll,       axis: [0, 1, 0],  point: [4.0, 27.5, -17.5],   range: [-90, 90],   source: inferred}
+  - {id: 4,  name: left_knee,            parent: left_hip_pitch,      axis: [0, -1, 0], point: [4.0, 27.5, -59.5],   range: [-90, 90],   source: inferred}
+  - {id: 5,  name: left_ankle,           parent: left_knee,           axis: [0, 1, 0],  point: [4.0, 27.5, -105.5],  range: [-90, 90],   source: inferred}
+  - {id: 6,  name: right_hip_yaw,        parent: trunk_base,          axis: [0, 0, -1], point: [6.0, -17.5, -5.0],   range: [-25, 30],   source: v0.1}
+  - {id: 7,  name: right_hip_roll,       parent: right_hip_yaw,       axis: [1, 0, 0],  point: [22.5, -17.5, -17.5], range: [-22, 22],   source: v0.1}
+  - {id: 8,  name: right_hip_pitch,      parent: right_hip_roll,      axis: [0, -1, 0], point: [4.0, -27.5, -17.5],  range: [-90, 90],   source: inferred}
+  - {id: 9,  name: right_knee,           parent: right_hip_pitch,     axis: [0, 1, 0],  point: [4.0, -27.5, -59.5],  range: [-90, 90],   source: inferred}
+  - {id: 10, name: right_ankle,          parent: right_knee,          axis: [0, -1, 0], point: [4.0, -27.5, -105.5], range: [-90, 90],   source: inferred}
+  - {id: 11, name: neck_yaw,             parent: trunk_base,          axis: [0, 0, 1],  point: [-4.0, 0.0, 86.0],    range: [-90, 90],   source: v0.1}
+  - {id: 12, name: head_pitch,           parent: neck_yaw,            axis: [0, 1, 0],  point: [-4.0, 0.0, 104.0],   range: [-25, 25],   source: v0.1}
+  - {id: 13, name: left_shoulder_pitch,  parent: trunk_base,          axis: [0, 1, 0],  point: [0.0, 54.0, 58.0],    range: [-180, 180], source: v0.1}
+  - {id: 14, name: left_shoulder_roll,   parent: left_shoulder_pitch, axis: [1, 0, 0],  point: [0.0, 62.0, 58.0],    range: [-80, 90],   source: inferred}
+  - {id: 15, name: right_shoulder_pitch, parent: trunk_base,          axis: [0, -1, 0], point: [0.0, -54.0, 58.0],   range: [-180, 180], source: v0.1}
+  - {id: 16, name: right_shoulder_roll,  parent: right_shoulder_pitch, axis: [-1, 0, 0], point: [0.0, -62.0, 58.0],  range: [-80, 90],   source: inferred}
+
+# Printed parts (hardware/stl/<name>.stl) carried by each body. Body = joint that drives it.
+links:
+  trunk_base: [FRONT, BACK, FLOOR, MID, TOP, CRADLE, POSTB, POSTFL, POSTFR, SPLL, SPLR, YOKEF, YOKER]
+  left_hip_roll: [leg_RBA_L, leg_RBB_L]
+  left_hip_pitch: [leg_THIGH_L, leg_TPI_L, leg_TPO_L, leg_TPO2_L]
+  left_knee: [leg_SHIN_L, leg_SPI_L, leg_SPO_L, leg_SPO2_L]
+  left_ankle: [leg_FOOT_L, leg_SOLE_L]
+  right_hip_roll: [leg_RBA_R, leg_RBB_R]
+  right_hip_pitch: [leg_THIGH_R, leg_TPI_R, leg_TPO_R, leg_TPO2_R]
+  right_knee: [leg_SHIN_R, leg_SPI_R, leg_SPO_R, leg_SPO2_R]
+  right_ankle: [leg_FOOT_R, leg_SOLE_R]
+  neck_yaw: [NBR]
+  head_pitch: [HEADSHELL]
+  left_shoulder_pitch: [SHBRL]
+  left_shoulder_roll: [SHBALLL, ARML]
+  right_shoulder_pitch: [SHBRR]
+  right_shoulder_roll: [SHBALLR, ARMR]
+
+mass:
+  print_density: 1240        # kg/m^3, PLA over exact mesh volume
+  servo_kg: 0.018            # XL330-M288-T
+  # Servo case boxes: id, carrying body, centre (mm, B), half sizes (mm).
+  servo_cases:
+    - {id: 1,  body: trunk_base,          centre: [6.0, 17.5, 11.5],    half: [17, 10, 11.5]}
+    - {id: 2,  body: left_hip_yaw,        centre: [6.0, 17.5, -17.5],   half: [11.5, 10, 17]}
+    - {id: 3,  body: left_hip_pitch,      centre: [4.0, 27.5, -25.0],   half: [10, 11.5, 17]}
+    - {id: 4,  body: left_knee,           centre: [4.0, 27.5, -67.0],   half: [10, 11.5, 17]}
+    - {id: 5,  body: left_ankle,          centre: [11.5, 27.5, -105.5], half: [17, 11.5, 10]}
+    - {id: 6,  body: trunk_base,          centre: [6.0, -17.5, 11.5],   half: [17, 10, 11.5]}
+    - {id: 7,  body: right_hip_yaw,       centre: [6.0, -17.5, -17.5],  half: [11.5, 10, 17]}
+    - {id: 8,  body: right_hip_pitch,     centre: [4.0, -27.5, -25.0],  half: [10, 11.5, 17]}
+    - {id: 9,  body: right_knee,          centre: [4.0, -27.5, -67.0],  half: [10, 11.5, 17]}
+    - {id: 10, body: right_ankle,         centre: [11.5, -27.5, -105.5], half: [17, 11.5, 10]}
+    - {id: 11, body: trunk_base,          centre: [-4.0, 0.0, 71.5],    half: [17, 10, 11.5]}
+    - {id: 12, body: head_pitch,          centre: [-4.0, 0.0, 104.0],   half: [10, 11.5, 17]}
+    - {id: 13, body: trunk_base,          centre: [0.0, 39.5, 58.0],    half: [17, 11.5, 10]}
+    - {id: 14, body: left_shoulder_roll,  centre: [0.0, 62.0, 58.0],    half: [11.5, 17, 10]}
+    - {id: 15, body: trunk_base,          centre: [0.0, -39.5, 58.0],   half: [17, 11.5, 10]}
+    - {id: 16, body: right_shoulder_roll, centre: [0.0, -62.0, 58.0],   half: [11.5, 17, 10]}
+  # Other mass (guesses until weighed): body, name, centre mm, kg.
+  extra:
+    - {body: trunk_base, name: battery,            centre: [-5.0, 0.0, 25.0],  kg: 0.045}
+    - {body: trunk_base, name: imu_to_dxl_board,   centre: [-10.0, 0.0, 40.0], kg: 0.008}
+    - {body: trunk_base, name: wiring_screws,      centre: [0.0, 0.0, 30.0],   kg: 0.040}
+    - {body: head_pitch, name: pi_zero_2w_hat,     centre: [-5.0, 0.0, 135.0], kg: 0.030}
+    - {body: head_pitch, name: camera_tof_speaker, centre: [20.0, 0.0, 135.0], kg: 0.015}
+
+imu_site: [-10.0, 0.0, 40.0]
+
+# Foot contact boxes from the SOLE bounding boxes (mm).
+feet:
+  left_foot:  {body: left_ankle,  x: [-12.0, 38.0], y: [11.0, 44.0],   z: [-119.5, -117.5]}
+  right_foot: {body: right_ankle, x: [-12.0, 38.0], y: [-44.0, -11.0], z: [-119.5, -117.5]}
+
+# Named poses (rad, joint order = id 1..16). STAND from scripts/soccat_check.py
+# (crouch 0.4 rad, CoM over the ankle axes). Not yet settle-tested under BAM.
+poses:
+  stand: [0, 0, -0.3931, -0.8000, -0.4069, 0, 0, 0.3931, 0.8000, 0.4069, 0, 0, 0, 0, 0, 0]
