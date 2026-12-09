@@ -1,0 +1,69 @@
+# Evaluation suite for 61-D Microduck policies (scripts/eval_policy.py).
+# Every group of envs holds one fixed command; numbers are aggregated per group.
+# For SoCCat: copy this file, change the task ids, command ranges and site names.
+
+task: Mjlab-Velocity-Flat-MicroDuck          # env for tracking / drift / stand / video
+contact_task: Mjlab-VelStand-Flat-MicroDuck  # env for push and rise: falls need body collisions (the walk model has feet only)
+feet_sites: ".*_foot$"                       # robot sites at the soles (foot clearance, slip)
+feet_contact_sensor: feet_ground_contact     # ContactSensor with one slot per foot, same order as feet_sites
+fall_tilt_deg: 60                            # trunk tilt that counts as a fall
+upright: {tilt_deg: 30, min_height: 0.08}    # "standing" for rise / push recovery (m above the env origin)
+
+batteries:
+  tracking:                                   # velocity tracking at fixed commands
+    seconds: 10
+    settle: 2                                 # ignore the first seconds (spawn transient, gait start-up)
+    groups:                                   # name: [vx m/s, vy m/s, wz rad/s] in the body frame
+      stand:          [0.0,  0.0,  0.0]
+      fwd 0.1:        [0.1,  0.0,  0.0]
+      fwd 0.2:        [0.2,  0.0,  0.0]
+      fwd 0.3:        [0.3,  0.0,  0.0]
+      back 0.2:       [-0.2, 0.0,  0.0]
+      left 0.15:      [0.0,  0.15, 0.0]
+      right 0.15:     [0.0, -0.15, 0.0]
+      turn +0.8:      [0.0,  0.0,  0.8]
+      turn -0.8:      [0.0,  0.0, -0.8]
+      fwd 0.2 +0.5:   [0.2,  0.0,  0.5]
+      fwd 0.2 -0.5:   [0.2,  0.0, -0.5]
+
+  drift:                                      # long straight walk: sideways drift and heading change
+    seconds: 20
+    settle: 2
+    command: [0.2, 0.0, 0.0]
+
+  stand:                                      # zero twist, body-pose commands (only VelStand-style
+    seconds: 8                                # policies are trained to follow them; others should
+    settle: 3                                 # at least not fall)
+    groups:                                   # name: body pose [x, y, z, roll, pitch, yaw] (m, rad)
+      neutral:        [0, 0, 0, 0, 0, 0]
+      roll +10:       [0, 0, 0, 0.1745, 0, 0]
+      roll -10:       [0, 0, 0, -0.1745, 0, 0]
+      pitch +10:      [0, 0, 0, 0, 0.1745, 0]
+      pitch -10:      [0, 0, 0, 0, -0.1745, 0]
+      z -2cm:         [0, 0, -0.02, 0, 0, 0]
+
+  push:                                       # walking, then one horizontal shove in a random direction
+    seconds: 10
+    at: 2
+    command: [0.15, 0.0, 0.0]
+    speeds: [0.0, 0.4, 0.8, 1.2]              # added trunk velocity (m/s); 0.0 = unpushed control group
+
+  rise:                                       # get up from the ground, zero command (runs in contact_task)
+    seconds: 12
+    families:                                 # name: [face_down_prob, side_prob, random_joints_prob]
+      home face-down: [1.0, 0.0, 0.0]
+      home face-up:   [0.0, 0.0, 0.0]
+      home side:      [0.0, 1.0, 0.0]
+      rj face-down:   [1.0, 0.0, 1.0]
+      rj face-up:     [0.0, 0.0, 1.0]
+      rj side:        [0.0, 1.0, 1.0]
+
+  video:                                      # one rendered rollout following a command schedule
+    seconds: 16
+    fps: 25
+    schedule:                                 # [start s, [vx, vy, wz]]
+      - [0,  [0.2, 0.0, 0.0]]
+      - [5,  [0.0, 0.15, 0.0]]
+      - [8,  [0.0, -0.15, 0.0]]
+      - [11, [0.0, 0.0, 0.8]]
+      - [14, [0.0, 0.0, 0.0]]
