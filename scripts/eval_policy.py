@@ -896,6 +896,20 @@ def cmd_run(args):
     for r_ in (rig, rig_contact, rig_video):  # close renderers before interpreter teardown (else EGL errors on exit)
         if r_ is not None:
             r_.env.close()
+    prev = out / "results.json"
+    if prev.exists() and not args.overwrite:  # add batteries to an earlier run (e.g. videos rendered elsewhere)
+        old = json.loads(prev.read_text())
+        for key in ("suite_sha256", "dr", "envs_per_group", "seed"):
+            if old["meta"].get(key) != results["meta"].get(key) and set(only) != {"video"}:
+                print(f"[eval] warning: merging into {prev}, which differs in {key}")
+        for n, p in results["policies"].items():
+            if n in old["policies"]:
+                old["policies"][n]["batteries"].update(p["batteries"])
+            else:
+                old["policies"][n] = p
+        old["meta"]["batteries"] = sorted(set(old["meta"].get("batteries", [])) | set(only))
+        results = old
+        print(f"[eval] merged into existing {prev} (--overwrite to replace)")
     write_outputs(results, out)
     print()
     print(headline_md(headline(results)))
@@ -937,6 +951,8 @@ def main():
     r.add_argument("--out", default="eval_results")
     r.add_argument("--pack-dir", default=str(ROOT.parent / "policies" / ".cache"))
     r.add_argument("--quick", action="store_true", help="short scenarios for a CPU smoke test")
+    r.add_argument("--overwrite", action="store_true",
+                   help="replace an existing results.json in --out instead of merging the new batteries into it")
     r.add_argument("--wandb-project", default=None, help="also log each policy as a W&B eval run")
     r.add_argument("--wandb-entity", default=None)
     r.add_argument("--wandb-group", default=None)
