@@ -999,7 +999,7 @@ MicroduckVelStandRlCfg = RslRlOnPolicyRunnerCfg(
             **({"expert_mask_cols": TEACHER_MASK_COLS, "expert_mask_tilt_deg": TEACHER_MASK_TILT_DEG} if ENABLE_JOINT_MASKED_TEACHER else {}),
         } if ENABLE_EXPERT_BC else None,
     ),
-    wandb_project="mjlab_microduck",
+    wandb_project="soccat",
     experiment_name="velstand",
     run_name="velstand",
     save_interval=250,

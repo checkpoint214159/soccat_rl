@@ -542,7 +542,7 @@ MicroduckRollerStandUpRlCfg = RslRlOnPolicyRunnerCfg(
         # sur le 61D (même situation que tous les envs v1.5+).
         symmetry_cfg=None,
     ),
-    wandb_project="mjlab_microduck",
+    wandb_project="soccat",
     experiment_name="roller_standup",
     run_name="roller_standup",
     save_interval=250,

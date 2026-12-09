@@ -652,7 +652,7 @@ MicroduckBallKickRlCfg = RslRlOnPolicyRunnerCfg(
         max_grad_norm=1.0,
         symmetry_cfg=SYMMETRY_CFG if ENABLE_SYMMETRY else None,
     ),
-    wandb_project="mjlab_microduck",
+    wandb_project="soccat",
     experiment_name=f"ball_kick_{KICK_FOOT}",
     run_name=f"ball_kick_{KICK_FOOT}",
     save_interval=250,

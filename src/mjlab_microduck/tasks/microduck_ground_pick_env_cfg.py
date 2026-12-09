@@ -697,7 +697,7 @@ MicroduckGroundPickRlCfg = RslRlOnPolicyRunnerCfg(
         max_grad_norm=1.0,
         symmetry_cfg=SYMMETRY_CFG if ENABLE_SYMMETRY else None,
     ),
-    wandb_project="mjlab_microduck",
+    wandb_project="soccat",
     experiment_name="ground_pick",
     run_name="ground_pick",
     save_interval=250,

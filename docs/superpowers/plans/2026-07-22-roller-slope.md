@@ -541,7 +541,7 @@ MicroduckRollerSlopeRlCfg = RslRlOnPolicyRunnerCfg(
         learning_rate=1.0e-3, schedule="adaptive", gamma=0.99, lam=0.95,
         desired_kl=0.01, max_grad_norm=1.0, symmetry_cfg=None,
     ),
-    wandb_project="mjlab_microduck",
+    wandb_project="soccat",
     experiment_name="roller_slope",
     run_name="roller_slope",
     save_interval=250,

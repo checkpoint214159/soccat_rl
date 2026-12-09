@@ -289,7 +289,7 @@ MicroduckTestbenchRlCfg = RslRlOnPolicyRunnerCfg(
         desired_kl=0.01,
         max_grad_norm=1.0,
     ),
-    wandb_project="mjlab_microduck",
+    wandb_project="soccat",
     experiment_name="testbench",
     run_name="testbench",
     save_interval=200,

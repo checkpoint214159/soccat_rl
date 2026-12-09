@@ -637,7 +637,7 @@ En bas du fichier, renommer `MicroduckGroundPickRlCfg` en `MicroduckShootRlCfg` 
 ```python
 MicroduckShootRlCfg = RslRlOnPolicyRunnerCfg(
     # … (garder actor/critic/algorithm identiques) …
-    wandb_project="mjlab_microduck",
+    wandb_project="soccat",
     experiment_name="shoot",
     run_name="shoot",
     save_interval=250,
