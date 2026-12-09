@@ -16,7 +16,7 @@ uv run scripts/eval_policy.py run ours.onnx --only tracking,drift --dr nominal -
 uv run scripts/eval_policy.py report eval/s1/results.json eval/s2/results.json --out eval/seeds
 ```
 
-On the SoC cluster, `tools/slurm/eval.sbatch` in the umbrella repo wraps this (`POLICIES=... OUT=... sbatch tools/slurm/eval.sbatch`).
+On the SoC cluster, `tools/slurm/eval.sbatch` in the umbrella repo wraps this (`POLICIES=... OUT=... sbatch tools/slurm/eval.sbatch`). It skips the video battery by default, because rendering on the cluster nodes is slow (about 0.6 s per frame, 4 min per policy, against about 25 s on a laptop): render videos locally with `--only video --device cpu`.
 
 ## Policy specs
 
