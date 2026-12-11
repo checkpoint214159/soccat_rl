@@ -8,8 +8,9 @@ Fork of [pollen-robotics/microduck_rl](https://github.com/pollen-robotics/microd
 |---|---|
 | `src/mjlab_microduck/robot/soccat/robot.yaml`, `assets/` | Synced copies of the umbrella repo's `robot.yaml` and `hardware/stl`. Edit the originals, then run `tools/sync_sim.py` there. |
 | `src/mjlab_microduck/robot/soccat/build_mjcf.py` | MJCF generator, reads `robot.yaml` |
-| `src/mjlab_microduck/robot/soccat/robot_soccat.xml`, `scene_soccat.xml` | Generated model (feet-only collision, like `robot_walk.xml`) |
-| `src/mjlab_microduck/robot/soccat/assets/` | v0.8 printable STLs (mm, B frame, assembled position) |
+| `src/mjlab_microduck/robot/soccat/robot_soccat.xml`, `scene_soccat.xml` | Generated model, v1.4. Body collision from `robot.yaml`'s `collision:` (bits: 1 floor, 2 trunk, 4 paws, 8 hip roll servos/yaw brackets); the scene carries the STAND, CROUCH, SIT and KNEEL keyframes |
+| `src/mjlab_microduck/robot/soccat/assets/` | v1.4 per-link meshes (mm, trunk frame, zero pose) and `col_*.stl` convex collision hulls |
+| `docs/soccat_v1.4/` | The v1.4 drop's README, integration notes and `soccat_v14_joints.json` (joint ranges and keyframes for the controller) |
 | `scripts/soccat_check.py` | Pre-training physics checks: mass, CoM, joint signs, STAND proposal, microduck comparison |
 | `docs/soccat_render_v08.png` | Zero pose and STAND proposal, rendered |
 
@@ -21,23 +22,32 @@ uv run --no-project --with mujoco python -m mujoco.viewer --mjcf src/mjlab_micro
 
 ## Joint order
 
-Joint index = servo ID - 1.
+Actuator (ctrl) index = servo ID - 1.
 
 | idx | joint | idx | joint |
 |---|---|---|---|
 | 0-4 | left hip_yaw, hip_roll, hip_pitch, knee, ankle | 10 | neck_yaw |
 | 5-9 | right hip_yaw, hip_roll, hip_pitch, knee, ankle | 11 | head_pitch |
-| 12-13 | left shoulder_pitch, shoulder_roll | 14-15 | right shoulder_pitch, shoulder_roll |
+| 12-13 | left, right shoulder_pitch | 14-15 | left, right shoulder_roll |
 
-## Current numbers (model v0.8, first pass)
+Shoulder roll: + = arm out on both sides, 0 = hanging straight down.
 
-- Mass 754 g, CoM 142 mm above the sole. Microduck: 737 g, 139 mm.
-- STAND proposal (crouch 0.4 rad, CoM over ankles): trunk 112.5 mm above floor.
-  `0 0 -0.3931 -0.8000 -0.4069 | 0 0 0.3931 0.8000 0.4069 | 0 0 | 0 0 0 0`
+v1.4 renumbered the arms: v0.8 had left pitch, left roll, right pitch, right roll at 12-15.
+MuJoCo still orders *joints* (qpos/qvel) by the body tree, i.e. left pitch, left roll, right
+pitch, right roll, so joint index ≠ actuator index for 12-15. Map joints by name or through
+`actuator_trnid`, never by position (Microduck's "ctrl idx = joint idx" does not hold here).
+
+## Current numbers (model v1.4)
+
+- Mass 995 g, CoM 130 mm above the sole at zero pose. Microduck: 737 g, 139 mm.
+- Joint ranges are the collision-free limits from STAND, measured on the meshes (`robot.yaml`).
+- Keyframes, held 10 s under plain XML position actuators with the key's ctrl:
+  STAND (trunk 118.9 mm, Microduck HOME) falls without a policy; CROUCH (98.9 mm) drifts ~6°;
+  SIT (cat sit, 62 mm) and KNEEL (63 mm) hold. CROUCH, SIT and KNEEL are safe start/stop poses.
 
 ## Sprint 1 (to 23 Dec)
 
-1. Verify joint axes against the v0.8 STEP; weigh printed parts once printed.
+1. Verify joint axes against the v1.4 CAD; weigh printed parts once printed.
 2. `soccat_constants.py`: robot cfg, HOME frame, BAM actuators for 16 joints.
 3. Obs layout: 16 joints gives 54D proprioception (microduck has 48 for 14). Decide the command block (twist, head 2D, arms) once and keep it fixed for every SoCCat policy.
 4. `Mjlab-Velocity-Flat-SoCCat`: microduck walking recipe with arms held (small pose penalty), 5-iteration smoke test, then a full run.
@@ -45,8 +55,8 @@ Joint index = servo ID - 1.
 
 ## Remarks
 
-- Joint values tagged `inferred` in `robot.yaml` were read off the v0.8 STL geometry, not taken from CAD: hip pitch, knee and ankle axis positions (leg centreline y = ±27.5, axes at x = 4, z = -17.5 / -59.5 / -105.5) and the shoulder roll y (±62). Hip yaw/roll, neck and shoulder pitch are from the v0.1 motor layout. Servo case positions in the legs are inferred the same way.
-- Mass uses PLA at 1240 kg/m³ over exact mesh volume (~330 g printed), 16 × 18 g servos and guessed electronics (battery 45 g, Pi + HAT 30 g in the head, wiring 40 g). Placeholder plates are plain boxes.
+- Model v1.4 is Siyu's v1.3 merged with the v1.1 build fixes. Every part has an explicit mass in `robot.yaml` (`mass.mesh_mass`, shells with thin-shell inertia); boards, battery and cables are point masses (`mass.extra`).
+- `scripts/soccat_check.py`'s STAND proposals predate the v1.4 STAND keyframe; use the keyframe.
 - Under plain XML position actuators neither microduck nor SoCCat holds a stand passively (m·g·h ≈ the two ankles' kp), so balance is the policy's job. The real settle check has to run under BAM.
 - Package name is still `mjlab_microduck`; rename after the first SoCCat env trains.
 - 3D model licence: microduck's STLs are CC BY-NC-SA 4.0 (see `LICENSE-MODELS.md`); SoCCat's own STLs are ours. Code is Apache 2.0.

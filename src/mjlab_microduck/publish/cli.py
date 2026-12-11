@@ -10,9 +10,13 @@
     # A gait for a slot (no hold, no unwind: it runs until told otherwise)
     uv run publish --onnx walk.onnx --repo <user>/microduck-my-walk --kind perpetual --slot walk
 
+    # A SoCCat policy (the robot is read from the ONNX's metadata; --robot overrides)
+    uv run publish --onnx sit.onnx --repo <user>/soccat-sit --kind episodic --duration-s 3.0 --robot soccat
+
 Either way the repo gets `policy.onnx`, a schema-2 `manifest.json` and a README (plus `replay.mp4`
 when given `--video`, which the Hub's replay widget shows), the file is
-checked for the 61 -> 14 shape and smoke-run before anything is uploaded, and an existing
+checked for the robot's shape (61 -> 14 on Microduck, the SoCCat spec's widths on SoCCat) and
+smoke-run before anything is uploaded, and an existing
 `policy.onnx` is not overwritten without `--force`. `--dry-run` writes the repo contents to a
 local directory and stops.
 """
@@ -35,9 +39,11 @@ from mjlab_microduck.publish import manifest as m
 class PublishConfig:
     # -- where it goes
     repo: str
-    """Hub repo id, `<user-or-org>/microduck-<name>`. Created (private) if it does not exist."""
+    """Hub repo id, `<user-or-org>/microduck-<name>` (or `soccat-<name>`). Created (private) if it does not exist."""
     kind: Literal["episodic", "perpetual"]
     """episodic: runs `duration_s` and comes back on its own. perpetual: holds until told."""
+    robot: Literal["microduck", "soccat"] | None = None
+    """Which robot the policy is for. Default: what the ONNX's metadata says, else microduck."""
 
     # -- where the weights come from: exactly one of (--task + checkpoint) or --onnx
     task: str | None = None
@@ -59,7 +65,7 @@ class PublishConfig:
 
     # -- what the manifest says
     name: str | None = None
-    """What a client asks for (`robotctl robot do <name>`). Default: the repo's stem minus `microduck-`."""
+    """What a client asks for (`robotctl robot do <name>`). Default: the repo's stem minus `microduck-` / `soccat-`."""
     description: str | None = None
     """One line. Default: the task id."""
     duration_s: float | None = None
@@ -175,7 +181,10 @@ def _share_training(cfg: PublishConfig, onnx_path: Path, training: dict) -> str:
 
 def _default_name(repo: str) -> str:
     stem = repo.rsplit("/", 1)[-1]
-    return stem.removeprefix("microduck-").removeprefix("microduck_") or stem
+    for prefix in ("microduck-", "microduck_", "soccat-", "soccat_"):
+        if stem.startswith(prefix):
+            return stem.removeprefix(prefix) or stem
+    return stem
 
 
 def run(cfg: PublishConfig) -> int:
@@ -189,10 +198,11 @@ def run(cfg: PublishConfig) -> int:
     workdir = Path(tempfile.mkdtemp(prefix="microduck-publish-"))
     try:
         onnx_path, training = _resolve_weights(cfg, workdir)
-        shape = m.check_onnx(onnx_path)
-        print(f"[publish] {onnx_path.name}: {shape.obs_len} -> {shape.action_len}, ok")
+        robot = m.robot_for_onnx(onnx_path, cfg.robot)
+        shape = m.check_onnx(onnx_path, robot)
+        print(f"[publish] {onnx_path.name}: {robot.name}, {shape.obs_len} -> {shape.action_len}, ok")
         if cfg.smoke:
-            m.smoke_run_onnx(onnx_path)
+            m.smoke_run_onnx(onnx_path, robot=robot)
             print("[publish] smoke run: finite, non-constant output")
 
         if cfg.share_training:
@@ -212,6 +222,7 @@ def run(cfg: PublishConfig) -> int:
             slot=cfg.slot,
             command_help=command_help,
             training=training,
+            robot=robot,
         )
         m.validate_manifest(manifest)
 
