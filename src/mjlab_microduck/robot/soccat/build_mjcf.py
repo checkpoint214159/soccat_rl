@@ -5,8 +5,11 @@
 robot.yaml and assets/ in this folder are copies made by the umbrella repo's
 tools/sync_sim.py. Edit the root robot.yaml, not these copies.
 
-Writes robot_soccat.xml (feet-only collision, like microduck's robot_walk.xml)
-and scene_soccat.xml (floor + STAND keyframe).
+Writes robot_soccat.xml and scene_soccat.xml.
+v1.1: if robot.yaml has `collision:` (convex meshes per body with contype/conaffinity), they are added: the body
+and paws touch, the hips cannot yaw into each other, and a fallen robot lands on its shell instead of passing
+through the floor. Without it the output is feet-only, as before. If robot.yaml has `keyframes:` (full qpos and
+ctrl), they all go into the scene; otherwise the single STAND key as before.
 
 Every body frame sits on its joint axis point with identity orientation, so a
 body's pos is (its point - parent's point) and its meshes are offset by -point.
@@ -63,14 +66,22 @@ def build_robot_xml() -> str:
     w('        <geom type="sphere" size="0.004" rgba="1 0.4 0 1" group="3"/>')
     w('      </default>')
     w('      <default class="foot_collision">')
-    w('        <geom type="box" contype="1" conaffinity="1" group="3" density="0" friction="0.8 0.02 0.01" condim="3"/>')
+    fc = 'contype="7" conaffinity="4"' if R.get("collision") else 'contype="1" conaffinity="1"'
+    w(f'        <geom type="box" {fc} group="3" density="0" friction="0.8 0.02 0.01" condim="3"/>')
+    w('      </default>')
+    w('      <default class="collision">')
+    w('        <geom type="mesh" group="3" density="0" friction="0.8 0.02 0.01" condim="3"/>')
     w('      </default>')
     w('    </default>')
     w('  </default>')
     w('  <asset>')
+    MM = MASS.get("mesh_mass", {})          # optional: explicit mass and inertia mode per mesh (shells: "shell")
     for meshes in LINKS.values():
         for m in meshes:
-            w(f'    <mesh name="{m}" file="{m}.stl" scale="0.001 0.001 0.001" inertia="exact"/>')
+            inertia = MM.get(m, {}).get("inertia", "exact")
+            w(f'    <mesh name="{m}" file="{m}.stl" scale="0.001 0.001 0.001" inertia="{inertia}"/>')
+    for c in R.get("collision", []):
+        w(f'    <mesh name="{c["mesh"]}" file="{c["mesh"]}.stl" scale="0.001 0.001 0.001"/>')
     w('  </asset>')
     w('  <worldbody>')
 
@@ -78,13 +89,18 @@ def build_robot_xml() -> str:
         pad = "  " * indent
         p = point[name]
         for m in LINKS.get(name, []):
-            w(f'{pad}<geom name="{m}" type="mesh" mesh="{m}" pos="{mm(sub((0, 0, 0), p))}" rgba="0.95 0.9 0.8 1"/>')
+            mass = MASS.get("mesh_mass", {}).get(m, {}).get("kg")
+            ms = f' mass="{mass:g}"' if mass is not None else ""
+            w(f'{pad}<geom name="{m}" type="mesh" mesh="{m}" pos="{mm(sub((0, 0, 0), p))}"{ms} rgba="0.95 0.9 0.8 1"/>')
         for s in MASS["servo_cases"]:
             if s["body"] == name:
                 w(f'{pad}<geom name="servo_{s["id"]}" class="servo" pos="{mm(sub(s["centre"], p))}" size="{mm(s["half"])}"/>')
         for e in MASS["extra"]:
             if e["body"] == name:
                 w(f'{pad}<geom name="{e["name"]}" class="extra" pos="{mm(sub(e["centre"], p))}" mass="{e["kg"]}"/>')
+        for c in R.get("collision", []):
+            if c["body"] == name:
+                w(f'{pad}<geom name="{c["mesh"]}" class="collision" mesh="{c["mesh"]}" pos="{mm(sub((0, 0, 0), p))}" contype="{c["contype"]}" conaffinity="{c["conaffinity"]}"/>')
         for site, f in FEET.items():
             if f["body"] != name:
                 continue
@@ -126,6 +142,10 @@ def build_robot_xml() -> str:
 def build_scene_xml() -> str:
     stand = R["poses"]["stand"]
     q = " ".join(f"{x:g}" for x in stand)
+    if R.get("keyframes"):
+        keys = "\n".join(f'    <key name="{k["name"]}" qpos="{" ".join(f"{x:g}" for x in k["qpos"])}" ctrl="{" ".join(f"{x:g}" for x in k["ctrl"])}"/>' for k in R["keyframes"])
+    else:
+        keys = f'    <key name="STAND" qpos="0 0 {R.get("stand_height_mm", 112.5) / 1000.0:g} 1 0 0 0 {q}" ctrl="{q}"/>'
     # Trunk height for STAND is approximate; mjlab resets place the robot anyway.
     return f"""<mujoco model="soccat_scene">
   <include file="robot_soccat.xml"/>
@@ -143,7 +163,7 @@ def build_scene_xml() -> str:
     <geom name="floor" size="0 0 0.05" type="plane" material="groundplane" contype="1" conaffinity="1"/>
   </worldbody>
   <keyframe>
-    <key name="STAND" qpos="0 0 0.1125 1 0 0 0 {q}" ctrl="{q}"/>
+{keys}
   </keyframe>
 </mujoco>
 """
