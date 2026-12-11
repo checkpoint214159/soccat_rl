@@ -19,6 +19,10 @@ import mujoco
 import mujoco.viewer
 import onnxruntime as ort
 
+# Robot specs (joint names, default pose, obs/action sizes, scene) per robot: Microduck or SoCCat.
+# Standard library only, so this keeps the script torch/warp-free.
+from mjlab_microduck.robot.specs import MICRODUCK, ROBOT_NAMES, RobotSpec, get_spec, spec_for_onnx
+
 MICRODUCK_XML = "src/mjlab_microduck/robot/microduck/scene.xml"
 # MICRODUCK_XML = "src/mjlab_microduck/robot/microduck/scene_ramps.xml"
 # MICRODUCK_XML = "src/mjlab_microduck/robot/microduck/scene_floor_objects.xml"
@@ -171,25 +175,11 @@ BALL_RADIUS = 0.035
 # This is the reference pose that:
 # - Actions are offsets from (motor_target = DEFAULT_POSE + action * scale)
 # - Joint observations are relative to (obs_joint_pos = current_pos - DEFAULT_POSE)
-# STAND2 pose (matches HOME_FRAME in microduck_constants.py): trunk shifted
-# ~5mm forward so the CoM sits over the ankle axis. Leg pitch chain leaned
-# forward vs the old pose: hip_pitch 30°→26.24°, ankle 30°→25.95°, knee 0°→0.28°.
-DEFAULT_POSE = np.array([
-    0.0,      # left_hip_yaw
-    -0.0873,  # left_hip_roll
-    -0.4579,  # left_hip_pitch
-    -0.0049,  # left_knee
-    0.4530,   # left_ankle
-    0.3491,   # neck_pitch
-    0.3491,   # head_pitch
-    0.0,      # head_yaw
-    0.0,      # head_roll
-    0.0,      # right_hip_yaw
-    0.0873,   # right_hip_roll
-    0.4579,   # right_hip_pitch
-    0.0049,   # right_knee
-    -0.4530,  # right_ankle
-], dtype=np.float32)
+# Microduck's: the STAND2 pose (matches HOME_FRAME in microduck_constants.py),
+# trunk shifted ~5mm forward so the CoM sits over the ankle axis; values in
+# mjlab_microduck/robot/specs.py. Other robots' default pose comes from their
+# spec (SoCCat: the STAND keyframe), looked up per actuator by joint name.
+DEFAULT_POSE = np.array(MICRODUCK.default_pose, dtype=np.float32)
 
 
 class TerminalInput:
@@ -269,7 +259,14 @@ class PolicyInference:
                  sitstand_onnx_path=None,
                  kick_left_onnx_path=None, kick_right_onnx_path=None,
                  roulade_onnx_path=None,
-                 kick_duration=3.0, roulade_duration=2.0):
+                 kick_duration=3.0, roulade_duration=2.0,
+                 robot_spec: RobotSpec = MICRODUCK):
+        self.robot = robot_spec
+        self.is_microduck = robot_spec.name == "microduck"
+        if not self.is_microduck:
+            # Only the unified command layout exists for other robots. It also keeps the
+            # legacy head offset off ctrl[5:9], which is Microduck's neck but SoCCat's right leg.
+            new_cmd_obs = True
         self.bam_ctrl = bam_ctrl  # bam.mujoco.MujocoController (None = legacy position actuators)
         self.bam_delay = None  # BamCommandDelay in front of bam_ctrl (set in main)
         self.model = model
@@ -446,8 +443,31 @@ class PolicyInference:
             int(model.jnt_dofadr[model.actuator_trnid[i, 0]]) for i in range(model.nu)
         ]
 
-        # Default pose for the policy (flexed legs)
-        self.default_pose = DEFAULT_POSE[:self.n_joints]
+        # Default pose per actuator, looked up by joint name in the robot spec.
+        # TODO(issue #8, next step): the policy's action / joint-obs order is the
+        # spec's joint (policy) order, and this script still uses ACTUATOR order
+        # for both. Same order on Microduck; on SoCCat they differ at policy
+        # indices 13/14 (left_shoulder_roll / right_shoulder_pitch), so arm
+        # actions and arm joint obs are swapped until the name mapping is added.
+        self.actuator_joint_names = [
+            mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, int(model.actuator_trnid[i, 0]))
+            for i in range(model.nu)
+        ]
+        try:
+            self.default_pose = np.array(
+                self.robot.default_pose_for(self.actuator_joint_names), dtype=np.float32)
+        except KeyError as e:
+            if not self.is_microduck:
+                raise ValueError(f"The scene's actuators do not match the {self.robot.name} spec: {e}") from None
+            # A Microduck scene whose actuators are named differently: positional, as before.
+            self.default_pose = DEFAULT_POSE[:self.n_joints]
+        if self.n_joints != self.robot.action_len:
+            print(f"WARNING: the scene has {self.n_joints} actuators, the {self.robot.name} spec "
+                  f"{self.robot.action_len}")
+        if list(self.actuator_joint_names) != list(self.robot.joint_names):
+            print(f"WARNING: actuator order differs from the {self.robot.name} policy joint order; "
+                  "actions and joint obs are still applied in actuator order (name mapping not done yet)")
+        print(f"Robot: {self.robot.name}" + (f" {self.robot.model_version}" if self.robot.model_version else ""))
         print(f"Number of actuators: {self.n_joints}")
         print(f"Default pose: {self.default_pose}")
         print(f"Action scale: {self.action_scale}")
@@ -471,8 +491,10 @@ class PolicyInference:
         # In legacy mode only [z, pitch, roll] (first 3 indices reused as
         # [z, pitch, roll] to keep the legacy normalization path working).
         self.body_cmd = np.zeros(6 if self.new_cmd_obs else 3, dtype=np.float32)
-        # Obs command vector (3D in legacy mode, 13D when new_cmd_obs=True).
-        self.command = np.zeros(13 if self.new_cmd_obs else 3, dtype=np.float32)
+        # Obs command vector (3D in legacy mode, the spec's command_dim when
+        # new_cmd_obs=True: 13D on Microduck).
+        self.cmd_dim = self.robot.command_dim if self.new_cmd_obs else 3
+        self.command = np.zeros(self.cmd_dim, dtype=np.float32)
 
         # Body pose mode (like head mode but for standing body pose control)
         self.body_pose_mode = False
@@ -528,7 +550,17 @@ class PolicyInference:
                 # Kick/roulade were trained with an all-zero 13D command
                 # (twist ~0, head/body slots zero-padded) — feeding stale
                 # head/body commands would be out-of-distribution.
-                self.command = np.zeros(13, dtype=np.float32)
+                self.command = np.zeros(self.cmd_dim, dtype=np.float32)
+                return
+            if not self.is_microduck:
+                # The SoCCat command layout is not settled (issue #7): drive the
+                # twist in the first 3 slots, zeros elsewhere.
+                cmd = np.zeros(self.cmd_dim, dtype=np.float32)
+                if self.current_policy == "walking":
+                    cmd[0:3] = self.vel_cmd[: min(3, self.cmd_dim)]
+                elif self.current_policy == "sit" and self.is_sitstand:
+                    cmd[0] = 1.0 if self.sit_mode else 0.0
+                self.command = cmd
                 return
             cmd = np.zeros(13, dtype=np.float32)
             # twist slot (or phase encoding for ground_pick — overwritten there)
@@ -594,6 +626,9 @@ class PolicyInference:
 
     def toggle_body_pose_mode(self):
         """Toggle body pose control mode on/off."""
+        if not self.is_microduck:
+            print(f"Body pose mode: not available on {self.robot.name} (command layout not settled)")
+            return
         self.body_pose_mode = not self.body_pose_mode
         if self.body_pose_mode:
             print("Body pose mode: ON")
@@ -899,6 +934,9 @@ class PolicyInference:
 
     def toggle_head_mode(self):
         """Toggle head control mode on/off."""
+        if not self.is_microduck:
+            print(f"Head mode: not available on {self.robot.name} (Microduck's 4-joint head)")
+            return
         self.head_mode = not self.head_mode
         if self.head_mode:
             print("Head mode: ON")
@@ -1224,6 +1262,10 @@ class OdomAnchorOverlay:
 
 def main():
     parser = argparse.ArgumentParser(description="Run ONNX policy in MuJoCo")
+    parser.add_argument("--robot", choices=ROBOT_NAMES, default=None,
+                        help="Robot the policies are for. Default: read from the first policy's ONNX "
+                             "metadata (`robot`, else its joint names), else microduck. Picks the "
+                             "default scene, joint default pose, servo models and command size.")
     parser.add_argument("--roller", action="store_true", help="Use roller skate robot XML (robot_walk_rollers.xml)")
     parser.add_argument("--scene", type=str, default=None, help="Path to a scene XML, overriding the default pick (e.g. src/mjlab_microduck/robot/microduck/scene_allcollisions.xml)")
     parser.add_argument("--walking", type=str, default=None, help="Path to walking policy ONNX file")
@@ -1297,6 +1339,26 @@ def main():
 
     if not args.walking and not args.standing and not args.sitstand:
         parser.error("At least one of --walking, --standing or --sitstand must be provided")
+
+    # Which robot: --robot, else the first policy file's metadata, else microduck.
+    if args.robot:
+        robot_spec = get_spec(args.robot)
+    else:
+        first_onnx = args.walking or args.standing or args.sitstand
+        robot_spec = spec_for_onnx(first_onnx)
+    print(f"Robot: {robot_spec.name} ({robot_spec.action_len} joints, {robot_spec.obs_len}-D obs)")
+    if robot_spec.name != "microduck":
+        unsupported = [flag for flag, on in (
+            ("--roller", args.roller), ("--kick-left", args.kick_left), ("--kick-right", args.kick_right),
+            ("--roulade", args.roulade), ("--ground-pick", args.ground_pick), ("--slope", args.slope),
+            ("--sit", args.sit), ("--odom-anchor-points", args.odom_anchor_points),
+            ("--odom-compare", args.odom_compare),
+        ) if on]
+        if unsupported:
+            parser.error(f"{', '.join(unsupported)}: Microduck-only, not available for {robot_spec.name}")
+        # Only the unified command layout exists for other robots.
+        args.new_cmd_obs = True
+
     if args.sitstand and not args.new_cmd_obs:
         parser.error("--sitstand policies use the unified 13D command obs (61D); add --new-cmd-obs")
     if (args.kick_left or args.kick_right or args.roulade) and not args.new_cmd_obs:
@@ -1326,6 +1388,8 @@ def main():
     # 14-servo layout works, e.g. scene_allcollisions.xml).
     if args.scene:
         xml_path = args.scene
+    elif robot_spec.name != "microduck":
+        xml_path = str(robot_spec.scene_xml)
     elif args.roller:
         xml_path = MICRODUCK_ROLLERS_XML
     elif args.kick_left or args.kick_right:
@@ -1343,7 +1407,9 @@ def main():
         vin_drop_gain = args.vin_drop_gain if args.vin_drop_gain > 0 else None
         model, data, bam_ctrl, _bam_names = load_mujoco_with_bam(
             xml_path, bam_model, 0.005, vin_drop_gain, BAM_VIN_MIN,
-            per_joint_motors=() if args.plastic_gears else BAM_PER_JOINT_MOTORS)
+            # Microduck's production mix has metal gears on 5 joints; other robots
+            # are plastic-gear XL330 everywhere (robot spec `metal_gears`).
+            per_joint_motors=BAM_PER_JOINT_MOTORS if (robot_spec.metal_gears and not args.plastic_gears) else ())
     else:
         model = mujoco.MjModel.from_xml_path(xml_path)
         model.opt.timestep = 0.005
@@ -1406,6 +1472,7 @@ def main():
         roulade_onnx_path=args.roulade,
         kick_duration=args.kick_duration,
         roulade_duration=args.roulade_duration,
+        robot_spec=robot_spec,
     )
     policy.set_vel_cmd(args.lin_vel_x, args.lin_vel_y, args.ang_vel_z)
 
@@ -1441,7 +1508,8 @@ def main():
     qpos_adr = model.jnt_qposadr[freejoint_id]
     data.qpos[qpos_adr + 0] = 0.0
     data.qpos[qpos_adr + 1] = 0.0
-    data.qpos[qpos_adr + 2] = 0.1385 if args.roller else 0.125  # rollers add 13.5mm height
+    # Spec's spawn height (Microduck 0.125; SoCCat its STAND keyframe); rollers add 13.5mm.
+    data.qpos[qpos_adr + 2] = 0.1385 if args.roller else robot_spec.spawn_height
     data.qpos[qpos_adr + 3:qpos_adr + 7] = [1, 0, 0, 0]
     for i, qpos_idx in enumerate(policy.joint_qpos_indices):
         data.qpos[qpos_idx] = policy.default_pose[i]
@@ -1457,7 +1525,7 @@ def main():
 
     # Verify observation size
     test_obs = policy.get_observations()
-    cmd_dim = 13 if policy.new_cmd_obs else 3
+    cmd_dim = policy.cmd_dim
     expected_obs_size = 3 + 3 + policy.n_joints + policy.n_joints + policy.n_joints + cmd_dim
     breakdown = (
         f"3(ang_vel) + 3(proj_grav) + {policy.n_joints}(joint_pos) + "
@@ -1470,9 +1538,14 @@ def main():
         print(f"  Got: {test_obs.size}")
         print(f"  Breakdown: {breakdown}")
         print()
+    onnx_obs = policy.ort_session.get_inputs()[0].shape[-1]
+    onnx_act = policy.ort_session.get_outputs()[0].shape[-1]
+    if (onnx_obs, onnx_act) != (test_obs.size, policy.n_joints):
+        print(f"\nWARNING: the policy is {onnx_obs} -> {onnx_act}, this scene builds "
+              f"{test_obs.size} obs for {policy.n_joints} actuators ({breakdown})\n")
 
     print("\n" + "="*80)
-    print("MicroDuck Policy Inference")
+    print(f"{robot_spec.name} policy inference")
     print("="*80)
     print(f"Control frequency: 50 Hz (decimation: 4)")
     print(f"Simulation timestep: {model.opt.timestep}s")
