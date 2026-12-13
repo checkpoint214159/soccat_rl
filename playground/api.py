@@ -53,6 +53,11 @@ ROUTES = {
     "clear": lambda s, b: s.clear_objects(),
     "move_object": lambda s, b: s.move_object(b["id"], b["x"], b["y"], b.get("z")),
     "camera": _set_camera,
+    "utter": lambda s, b: (s.inbox.append(str(b.get("text", ""))[:300]), s.log(f'human: "{b.get("text", "")}"'),
+                           {"queued": True})[2],
+    "inbox": lambda s, b: {"text": s.inbox.popleft() if s.inbox else None},
+    "agent_note": lambda s, b: (s.log(f"agent: {str(b.get('text', ''))[:300]}"), {"ok": True})[1],
+    "say": lambda s, b: (s.log(f'robot says: "{str(b.get("text", ""))[:200]}"'), {"said": b.get("text", "")})[1],
     "pause": lambda s, b: {"paused": setattr(s, "paused", bool(b.get("paused", True))) or s.paused},
     "speed": lambda s, b: {"speed": setattr(s, "speed", float(b["speed"])) or s.speed},
 }
@@ -99,7 +104,7 @@ def make_handler(sim: SimCore):
                 if name not in ROUTES:
                     return self._send(404, {"error": f"no route POST /{name}; routes: {', '.join(ROUTES)}"})
                 out = ROUTES[name](sim, body)
-                if sim.on_api_action:
+                if sim.on_api_action and name not in ("inbox", "agent_note"):
                     sim.on_api_action(name, body)
                 self._send(200, out)
             except KeyError as e:

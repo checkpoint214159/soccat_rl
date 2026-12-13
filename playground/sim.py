@@ -163,6 +163,7 @@ class SimCore:
         self.active: dict[str, dict] = {}        # spawned object id -> slot
         self.camera_setter = None                # set by a viewer: f(position, look_at)
         self.on_api_action = None                # set by a viewer: f(route, body) for its activity log
+        self.inbox: collections.deque = collections.deque(maxlen=10)   # human utterances for the agent
         self.policy = registry.get(policy or registry.default)
         self.reset_robot(0.0, 0.0, 0.0)
         self.log(f"policy {self.policy.name} loaded")

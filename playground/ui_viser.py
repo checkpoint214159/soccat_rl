@@ -55,6 +55,18 @@ class ViserUI:
         g, sim = self.server.gui, self.sim
         self.status = g.add_markdown("starting...")
 
+        with g.add_folder("Talk to the robot"):
+            self.talk = g.add_text("Say", initial_value="")
+            send = g.add_button("Send")
+            self.robot_says = g.add_markdown("_(start playground/llm/agent.py --listen)_")
+
+            @send.on_click
+            def _(_):
+                if self.talk.value.strip():
+                    sim.inbox.append(self.talk.value.strip())
+                    sim.log(f'human: "{self.talk.value.strip()}"')
+                    self.talk.value = ""
+
         with g.add_folder("Policy"):
             self.policy_dd = g.add_dropdown("Policy", tuple(sim.registry.names()), initial_value=sim.policy.name)
             self.policy_desc = g.add_markdown(self._policy_md())
@@ -244,5 +256,8 @@ class ViserUI:
         if b:
             lines.append(f"behaviour #{b['id']} {b['kind']}: {b['status']} {b['message']}")
         self.status.content = "  \n".join(lines)
+        said = [e for e in st["recent_events"] if "robot says" in e or "agent:" in e]
+        if said:
+            self.robot_says.content = "  \n".join(said[-3:])
         ev = "  \n".join(st["recent_events"][-5:])
         self.activity.content = ("  \n".join(self.api_log) or "_no API calls yet_") + "\n\n---\n" + ev
