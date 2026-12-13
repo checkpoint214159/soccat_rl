@@ -27,8 +27,10 @@ from policies import PolicyRegistry, Signals
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import infer_policy as ip  # noqa: E402  (BAM actuator + command delay, as in training)
+from mjlab_microduck.robot.specs import get_spec  # noqa: E402
 
-SCENE = ROOT / "src/mjlab_microduck/robot/soccat/scene_soccat.xml"
+SPEC = get_spec("soccat")   # v1.4: the policies here, and its joint lookup table (joint_map.yaml)
+SCENE = SPEC.scene_xml
 PHYS_DT, DECIMATION = 0.005, 4
 CONTROL_DT = PHYS_DT * DECIMATION
 N_ROBOT_Q, N_ROBOT_V = 23, 22          # free joint + 16 joints; props come after the robot
@@ -228,8 +230,14 @@ class SimCore:
             m.body_mass[robot_bodies] *= s
             m.body_inertia[robot_bodies] *= s
         self.robot_mass = float(m.body_mass[robot_bodies].sum())
-        self.qadr = [int(m.jnt_qposadr[m.actuator_trnid[i, 0]]) for i in range(m.nu)]
-        self.dadr = [int(m.jnt_dofadr[m.actuator_trnid[i, 0]]) for i in range(m.nu)]
+        # Policies see joints in MuJoCo joint order (the body tree, as mjlab trains them); ctrl and the STAND
+        # keyframe's ctrl are in actuator order. On SoCCat v1.4 the two differ at the arms: the spec's joint
+        # lookup table maps between them.
+        SPEC.check_actuators([m.joint(int(m.actuator_trnid[i, 0])).name for i in range(m.nu)])
+        self.policy_index_of_actuator = np.array(SPEC.policy_index_of_ctrl)
+        self.default_policy = SPEC.from_ctrl(self.default).astype(np.float32)
+        self.qadr = [int(m.joint(n).qposadr[0]) for n in SPEC.joint_names]   # policy order
+        self.dadr = [int(m.joint(n).dofadr[0]) for n in SPEC.joint_names]
         self.trunk = m.body("trunk_base").id
         self.gyro_adr = m.sensor_adr[m.sensor("imu_ang_vel").id]
         self.pusher_mocap = m.body_mocapid[m.body("pusher").id]
@@ -256,7 +264,7 @@ class SimCore:
         g = ip.PolicyInference.quat_rotate_inverse(None, d.xquat[self.trunk], np.array([0.0, 0.0, -1.0]))
         return Signals(gyro=d.sensordata[self.gyro_adr:self.gyro_adr + 3].astype(np.float32),
                        gravity=np.asarray(g, np.float32),
-                       joint_pos=(d.qpos[self.qadr] - self.default).astype(np.float32),
+                       joint_pos=(d.qpos[self.qadr] - self.default_policy).astype(np.float32),
                        joint_vel=d.qvel[self.dadr].astype(np.float32), dt=CONTROL_DT)
 
     def step(self):
@@ -284,7 +292,7 @@ class SimCore:
         if self.fallen:
             target = self.default.copy()
         else:
-            target = self.default + self.policy.act(self._signals(), self.cmd)
+            target = (self.default_policy + self.policy.act(self._signals(), self.cmd))[self.policy_index_of_actuator]
         self.delay.command = np.array(target, dtype=float)
         if now < self.push_until:          # API / GUI push (leave xfrc alone otherwise: viewers perturb with it)
             d.xfrc_applied[self.trunk, :3] = self.push_force
