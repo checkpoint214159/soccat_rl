@@ -46,10 +46,13 @@ model runs on the CPU with llama.cpp.
 
 ## Running
 
+**Current model: Qwen3.5-2B Q4_0** (chosen 2026-12-12). The agent uses it by default and starts
+`llama-server` itself (4 threads, port 8081) if none is running. Paths default to
+`/home/kui/Desktop/soccat/llm/{llama.cpp,models}`; override with `SOCCAT_LLM_DIR` or `--gguf`.
+
 ```
-llama.cpp/build/bin/llama-server -m Qwen3.5-2B-Q4_0.gguf -t 4 -c 2048 --port 8081 --jinja -np 1
 uv run playground/run.py
-python3 playground/llm/agent.py --server http://127.0.0.1:8081 --listen
+python3 playground/llm/agent.py --listen
 ```
 
 Then type in the viewer's "Talk to the robot" box.
