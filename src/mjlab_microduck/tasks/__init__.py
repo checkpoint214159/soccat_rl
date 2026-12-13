@@ -321,3 +321,24 @@ for _g in (737, 995, 1069):
         rl_cfg=SoccatRlCfg,
         runner_cls=MicroduckOnPolicyRunner,
     )
+
+# Exploration experiments (PROTOTYPE): 995 g from scratch, one change each (soccat_experiments.py).
+from .soccat_experiments import (
+    SoccatExploreRlCfg,
+    make_soccat_antifreeze_env_cfg,
+    make_sym_runner,
+)
+
+SoccatSymRunner = make_sym_runner(MicroduckOnPolicyRunner, "mjlab_microduck.tasks.soccat_experiments.soccat_vel_symmetry")
+for _suffix, _mk, _rl, _runner in (
+    ("Explore", make_soccat_velocity_env_cfg, SoccatExploreRlCfg, MicroduckOnPolicyRunner),
+    ("Sym", make_soccat_velocity_env_cfg, SoccatRlCfg, SoccatSymRunner),
+    ("AntiFreeze", make_soccat_antifreeze_env_cfg, SoccatRlCfg, MicroduckOnPolicyRunner),
+):
+    register_mjlab_task(
+        task_id=f"Mjlab-Velocity-Flat-SoCCat-{_suffix}",
+        env_cfg=_mk(),
+        play_env_cfg=_mk(play=True),
+        rl_cfg=_rl,
+        runner_cls=_runner,
+    )
