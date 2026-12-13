@@ -14,7 +14,10 @@ on it unchanged apart from the robot:
   falls and viewing, is disabled, as for v1.4 and microduck's robot_walk.xml.
 - Actuators: microduck's BAM XL330 model at firmware Position P Gain 400. That is the XL330-M288-T factory
   default (ROBOTIS e-manual: address 84, range 0..16383). Microduck runs 200, and at 200 v1.5 cannot hold
-  STAND. The metal-gear regex matches the hip pitches and knees; v1.5 has no neck_pitch.
+  STAND.
+  - Plastic gears on all 16 joints, whatever MICRODUCK_PLASTIC_GEARS says. SoCCat uses stock XL330-M288-T,
+    whose gears are engineering plastic (e-manual); microduck's metal-gear XL330s are a modified part.
+    At P gain 400 v1.5 still holds STAND on plastic gears (6.6-8.9 deg lean at 6.5-7.4 V).
 - Initial state: the v1.5 STAND keyframe. Legs as v1.4 / microduck HOME, arms at 0 (v1.5's rest pose, vs
   v1.4's 10 deg roll out), tail straight.
 """
@@ -68,7 +71,8 @@ SOCCAT_V15_WALK_COLLISION = CollisionCfg(
     friction={_FEET: (1.0,), _TAIL: (0.5,)},  # cable / plug dragging on the floor
 )
 
-soccat_v15_actuators = FrictionDRBamActuatorCfg(**{**_BAM_ACTUATOR_KWARGS, "kp_fw": SOCCAT_V15_KP_FW})
+_V15_BAM_KWARGS = {**_BAM_ACTUATOR_KWARGS, "kp_fw": SOCCAT_V15_KP_FW, "per_joint_motors": ()}  # all plastic
+soccat_v15_actuators = FrictionDRBamActuatorCfg(**_V15_BAM_KWARGS)
 
 SOCCAT_V15_WALK_ROBOT_CFG = EntityCfg(
     spec_fn=get_soccat_v15_spec,
@@ -84,5 +88,5 @@ SOCCAT_V15_WALK_ROBOT_CFG = EntityCfg(
 SOCCAT_V15_KP200_ROBOT_CFG = replace(
     SOCCAT_V15_WALK_ROBOT_CFG,
     articulation=replace(SOCCAT_V15_WALK_ROBOT_CFG.articulation,
-                         actuators=(FrictionDRBamActuatorCfg(**{**_BAM_ACTUATOR_KWARGS, "kp_fw": 200.0}),)),
+                         actuators=(FrictionDRBamActuatorCfg(**{**_V15_BAM_KWARGS, "kp_fw": 200.0}),)),
 )

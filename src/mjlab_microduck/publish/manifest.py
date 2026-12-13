@@ -56,14 +56,15 @@ class ManifestError(ValueError):
     """A manifest that the daemon would refuse, or that would load and run wrongly."""
 
 
-def resolve_robot(robot: RobotSpec | str | None) -> RobotSpec:
-    """A spec, a robot name, or None (= Microduck, what an unlabelled manifest means)."""
+def resolve_robot(robot: RobotSpec | str | None, version: str | None = None) -> RobotSpec:
+    """A spec, a robot name, or None (= Microduck, what an unlabelled manifest means). `version`
+    picks the SoCCat model (a manifest's robot.model_version)."""
     if robot is None:
         return MICRODUCK
     if isinstance(robot, RobotSpec):
         return robot
     try:
-        return get_spec(robot)
+        return get_spec(robot, version)
     except KeyError as e:
         raise ManifestError(str(e.args[0])) from None
 
@@ -231,7 +232,7 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
     if model is not None and not isinstance(model, str):
         raise ManifestError(f"robot.model {model!r} is not a robot name")
     try:
-        spec = resolve_robot(model.lower() if model is not None else None)
+        spec = resolve_robot(model.lower() if model is not None else None, robot.get("model_version"))
     except ManifestError as e:
         raise ManifestError(f"robot.model {model!r}: {e}") from None
     if (obs := manifest.get("obs_len")) is not None and obs != spec.obs_len:
@@ -409,7 +410,7 @@ def render_readme(manifest: dict[str, Any], repo_id: str, base_model: str | None
             raise ManifestError(f"base_model {base_model!r} is the repo being published")
     kind = manifest["kind"]
     name = manifest["name"]
-    spec = resolve_robot((manifest.get("robot") or {}).get("model"))
+    spec = resolve_robot((manifest.get("robot") or {}).get("model"), (manifest.get("robot") or {}).get("model_version"))
     description = manifest.get("description", "")
     training = manifest.get("training", {})
     run = install_commands(manifest, repo_id)

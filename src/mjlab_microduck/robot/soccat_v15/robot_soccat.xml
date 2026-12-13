@@ -984,6 +984,9 @@
       </body>
     </body>
   </worldbody>
+  <custom>
+    <text name="robot_model_version" data="v1.5"/>
+  </custom>
   <contact>
     <exclude body1="head_pitch" body2="trunk_base"/>
   </contact>

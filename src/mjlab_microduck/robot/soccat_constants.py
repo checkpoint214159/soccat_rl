@@ -3,8 +3,9 @@
 Mirrors microduck_constants.MICRODUCK_WALK_ROBOT_CFG so the microduck velocity recipe can run on
 SoCCat unchanged apart from the robot:
 
-- Model: robot/soccat/robot_soccat.xml (v1.4, 16 joints, 995 g), with the arm actuators reordered
-  to body-tree order so actuator i drives joint i.
+- Model: robot/soccat/robot_soccat.xml (v1.4, 16 joints, 995 g). Actuators are in servo-ID order, which
+  differs from the policy (MuJoCo joint) order at the arms; mjlab handles that by name, and code outside
+  mjlab goes through the joint lookup table robot/soccat/joint_map.yaml (robot/specs.py).
 - Collision: microduck's FULL_COLLISION (`.*_collision`) matches only SoCCat's
   left/right_foot_collision sole boxes and disables every other geom (the col_* body hulls), which
   gives a feet-only walking model like microduck's robot_walk.xml.

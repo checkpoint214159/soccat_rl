@@ -31,9 +31,9 @@ import mujoco  # noqa: E402
 import onnxruntime as ort  # noqa: E402
 
 import infer_policy as ip  # noqa: E402  (BAM loader + command delay, the training actuator)
+from mjlab_microduck.robot.specs import ROBOT_CHOICES, get_spec, spec_for_onnx  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-SCENE = ROOT / "src/mjlab_microduck/robot/soccat/scene_soccat.xml"
 REF_GAIT = ROOT / "src/mjlab_microduck/robot/soccat/ref_gait.npz"
 DECIMATION, PHYS_DT = 4, 0.005
 CONTROL_DT = DECIMATION * PHYS_DT
@@ -69,7 +69,11 @@ def main():
     ap.add_argument("--clock-period", type=float, default=None,
                     help="gait clock period (s); default: the reference gait's, used only for a 69-D policy")
     ap.add_argument("--clock-phase0", type=float, default=0.0)
-    ap.add_argument("--plastic-gears", action="store_true", help="all-plastic XL330 (MICRODUCK_PLASTIC_GEARS=1 policies)")
+    ap.add_argument("--robot", choices=[r for r in ROBOT_CHOICES if r.startswith("soccat")], default=None,
+                    help="SoCCat model (default: the ONNX's robot_model_version tag, else v1.4)")
+    ap.add_argument("--plastic-gears", action="store_true",
+                    help="all-plastic XL330 (default: the gears the model's tasks train with)")
+    ap.add_argument("--kp-fw", type=float, default=None, help="XL330 P gain (default: the model's, v1.4 200 / v1.5 400)")
     ap.add_argument("--vin", type=float, default=7.4, help="battery voltage (training draws 6.5-8.2 V)")
     ap.add_argument("--no-delay", action="store_true", help="drop the 15-30 ms BAM command delay (NOT as trained)")
     ap.add_argument("--mass-kg", type=float, default=None, help="scale every body's mass/inertia to this total")
@@ -88,10 +92,16 @@ def main():
         clock = GaitClock(period, args.clock_phase0)
     print(f"policy {args.onnx}: obs {obs_dim}-D, gait clock {'period %.3f s' % clock.period if clock else 'none'}")
 
-    bam_model = ip.load_bam_model(ip.BAM_KP_FW, args.vin, ip.BAM_MAX_CURRENT)
+    spec = get_spec(args.robot) if args.robot else spec_for_onnx(args.onnx, default="soccat")
+    if spec.name != "soccat":
+        sys.exit(f"{args.onnx} is a {spec.name} policy")
+    metal = spec.metal_gears and not args.plastic_gears
+    kp_fw = args.kp_fw or spec.kp_fw
+    print(f"SoCCat {spec.model_version}: P gain {kp_fw:g}, {'metal-gear hip pitch/knee' if metal else 'all-plastic'} XL330")
+    bam_model = ip.load_bam_model(kp_fw, args.vin, ip.BAM_MAX_CURRENT)
     model, data, bam, _ = ip.load_mujoco_with_bam(
-        str(SCENE), bam_model, PHYS_DT, None, ip.BAM_VIN_MIN,
-        per_joint_motors=() if args.plastic_gears else ip.BAM_PER_JOINT_MOTORS)
+        str(spec.scene_xml), bam_model, PHYS_DT, None, ip.BAM_VIN_MIN,
+        per_joint_motors=ip.BAM_PER_JOINT_MOTORS if metal else ())
     if args.mass_kg:
         s = args.mass_kg / model.body_mass[1:].sum()
         model.body_mass[1:] *= s
@@ -99,10 +109,16 @@ def main():
     print(f"mass {model.body_mass[1:].sum() * 1000:.0f} g")
 
     nu = model.nu
-    qadr = [int(model.jnt_qposadr[model.actuator_trnid[i, 0]]) for i in range(nu)]
-    dadr = [int(model.jnt_dofadr[model.actuator_trnid[i, 0]]) for i in range(nu)]
+    # The policy sees joints in MuJoCo joint order (as mjlab trains it); ctrl and the STAND keyframe's ctrl are
+    # in actuator order, which differs at the arms on v1.4. The model's joint lookup table (joint_map.yaml, via
+    # the spec) maps between them: observe in policy order, send targets in ctrl order.
+    spec.check_actuators([model.joint(int(model.actuator_trnid[i, 0])).name for i in range(nu)])
+    to_act = np.array(spec.policy_index_of_ctrl)               # policy index of each ctrl slot
+    qadr = [int(model.joint(n).qposadr[0]) for n in spec.joint_names]
+    dadr = [int(model.joint(n).dofadr[0]) for n in spec.joint_names]
     key = model.key("STAND")
-    default = np.array(key.ctrl, dtype=np.float32)  # actuator order = joint order (see robot_soccat.xml)
+    default_act = np.array(key.ctrl, dtype=np.float32)
+    default = spec.from_ctrl(default_act).astype(np.float32)  # policy order
     trunk = model.body("trunk_base").id
     gyro_adr = model.sensor_adr[model.sensor("imu_ang_vel").id]
     feet = [model.site("left_foot").id, model.site("right_foot").id]
@@ -114,7 +130,7 @@ def main():
     delay = None
     if not args.no_delay:
         delay = ip.BamCommandDelay(ip.BAM_DELAY_MIN_LAG, ip.BAM_DELAY_MAX_LAG, seed=args.seed)
-        delay.reset(default)
+        delay.reset(default_act)
     last_action = np.zeros(nu, dtype=np.float32)
 
     def observe(cmd):
@@ -144,7 +160,7 @@ def main():
         for k in range(n):
             action = sess.run([out_name], {in_name: observe(cmd)})[0][0].astype(np.float32)
             last_action = action
-            target = default + action
+            target = (default + action)[to_act]
             if delay is not None:
                 delay.command = np.array(target, dtype=float)
             else:

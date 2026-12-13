@@ -80,13 +80,32 @@ def _provenance_metadata(task_id: str, checkpoint_path: Path | None) -> dict[str
     return out
 
 
-def _robot_metadata(joint_names) -> dict[str, str]:
+def _model_version_text(mj_model) -> str | None:
+    """The model's custom text `robot_model_version` (build_mjcf.py writes it from robot.yaml; mjlab may
+    prefix the entity name), or None."""
+    import mujoco
+
+    for i in range(getattr(mj_model, "ntext", 0)):
+        name = mujoco.mj_id2name(mj_model, mujoco.mjtObj.mjOBJ_TEXT, i) or ""
+        if name.split("/")[-1] == "robot_model_version":
+            adr = mj_model.text_adr[i]
+            return bytes(mj_model.text_data[adr:adr + mj_model.text_size[i]]).split(b"\0")[0].decode()
+    return None
+
+
+def _robot_metadata(joint_names, mj_model=None) -> dict[str, str]:
     """`robot` (+ `robot_model_version`) for the ONNX metadata, so publish and infer_policy know
-    which robot the file is for without being told. Identified by the env's joint names; empty if
-    they match no known robot (the readers then fall back to the same joint-name match)."""
+    which robot the file is for without being told. Identified by the env's joint names, and for
+    SoCCat the model version by the model's `robot_model_version` text (v1.4 and v1.5 share joint
+    names); empty if they match no known robot (the readers then fall back to the same match)."""
     from mjlab_microduck.robot.specs import spec_from_metadata
 
-    spec = spec_from_metadata({"joint_names": ",".join(joint_names)})
+    meta = {"joint_names": ",".join(joint_names)}
+    version = _model_version_text(mj_model) if mj_model is not None else None
+    found = spec_from_metadata(meta)
+    if found is not None and version:
+        meta.update(robot=found.name, robot_model_version=version)
+    spec = spec_from_metadata(meta)
     if spec is None:
         print(f"[export] joint names match no robot spec; not tagging a robot: {list(joint_names)}")
         return {}
@@ -301,7 +320,7 @@ def run_export(task_id: str, cfg: ExportConfig) -> ExportResult:
     # for every wandb export, and deployed policies had to be traced by weight matching.
     metadata = get_base_metadata(runner.env.unwrapped, run_path=str(cfg.wandb_run_path or cfg.checkpoint_file))
     metadata.update(_provenance_metadata(task_id, resume_path))
-    metadata.update(_robot_metadata(metadata["joint_names"]))
+    metadata.update(_robot_metadata(metadata["joint_names"], runner.env.unwrapped.sim.mj_model))
     attach_metadata_to_onnx(onnx_path, metadata)
 
     print(f"Written {onnx_path}")

@@ -52,14 +52,17 @@ Replaces the v1.0 package (903 g, 14 joints).
   1.6 mm walls and printed at 1.2 mm (`mass.print.shell_wall_mm`): 350.5 g → 262.9 g. The meshes keep their outer
   surface, so collision is unchanged.
   - Model mass: 1046.8 g → 941.6 g, tail included. CoM 136.7 mm above the floor at STAND, centred over the paws.
-  - BAM at P gain 400 now stands with a 4.7–5.9° lean (6.4–8.6° before thinning).
+  - BAM at P gain 400 now stands with a 6.6–8.9° lean on all-plastic gears (4.7–5.9° with microduck's metal-gear
+    hip pitches and knees).
 - Servos (2026-12-13): XML kp 1.1 = XL330-M288-T Position P Gain 400, the factory default (ROBOTIS e-manual:
   address 84, range 0–16383). The manual rates the servo at 3.7–6.0 V, 0.52 N·m stall at 5 V.
   - The plain MuJoCo position servo has none of the XL330 gearbox's load-dependent friction, so in the plain viewer it
     still tips over at kp 1.1 (it needs ~1.65). With the BAM XL330 model, which training uses, P gain 400 stands
-    (4.7–5.9° lean after thinning the shells).
+    (6.6–8.9° lean after thinning the shells, all-plastic gears).
+  - Gears: stock XL330-M288-T have engineering-plastic gears, so the V15 tasks train all 16 joints as plastic
+    `xl330` (microduck's metal-gear servos are a modified part).
 - Servo stiffness: XML kp 0.55 corresponds to XL330 firmware P gain 200 (Microduck's setting). With the BAM XL330 model
-  (metal gears on hip pitch and knee) holding STAND at 6.5–7.4 V:
+  (metal gears on hip pitch and knee; measured before thinning) holding STAND at 6.5–7.4 V:
 
   | P gain | Result |
   |---|---|
