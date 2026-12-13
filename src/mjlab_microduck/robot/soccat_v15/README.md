@@ -4,6 +4,9 @@ Exported from the v1.5 model (the published "V2.0_SoCCat exploded model v1.5" pa
 Replaces the v1.0 package (903 g, 14 joints).
 
 ## Contents
+- Source of truth: the MicroSocCat repo's root `robot.yaml` and `hardware/stl` (collision pieces in
+  `hardware/stl/collision`). `tools/sync_sim.py` there copies them here, rebuilds and runs `scripts/soccat_check.py`;
+  `robot.yaml` and `assets/` in this folder are generated copies.
 - `robot.yaml`: the robot description `build_mjcf.py` reads: 16 joints, link→mesh lists, per-mesh mass and inertia mode,
   point masses, feet contact boxes, IMU site, poses, `stand_height_mm`.
 - `hardware/stl/*.stl`: 117 per-link meshes, real mm, trunk frame, zero pose.

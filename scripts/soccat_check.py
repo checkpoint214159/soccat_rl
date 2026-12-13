@@ -1,6 +1,9 @@
 """Physics sanity checks for the SoCCat MJCF, run before any training.
 
-  uv run --no-project --with mujoco --with numpy python scripts/soccat_check.py
+  uv run --no-project --with mujoco --with numpy python scripts/soccat_check.py [scene.xml]
+
+Default scene: robot/soccat (v1.4). For v1.5: src/mjlab_microduck/robot/soccat_v15/scene_soccat.xml.
+Passive joints (v1.5's tail) stay at zero; the 16 servo joints are addressed by name.
 
 1. Model loads; prints total mass, per-body mass, CoM vs the support polygon.
 2. Joint sign check: both feet must move identically under a mirrored crouch.
@@ -16,12 +19,19 @@ import mujoco
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-SCENE = ROOT / "src/mjlab_microduck/robot/soccat/scene_soccat.xml"
+SCENE = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "src/mjlab_microduck/robot/soccat/scene_soccat.xml"
 
 m = mujoco.MjModel.from_xml_path(str(SCENE))
 d = mujoco.MjData(m)
-J = [m.joint(i).name for i in range(1, m.njnt)]  # skip freejoint
+J = [m.joint(i).name for i in range(1, m.njnt) if not m.joint(i).name.startswith("passive_")]  # skip freejoint
 assert len(J) == 16 and m.nu == 16, (len(J), m.nu)
+QADR = [int(m.joint(n).qposadr[0]) for n in J]
+
+
+def set_q(q: np.ndarray) -> None:
+    """Servo joint angles (in J's order) into qpos; passive joints stay where they are."""
+    d.qpos[QADR] = q
+
 
 print(f"total mass {mujoco.mj_getTotalmass(m) * 1000:.0f} g")
 for b in range(1, m.nbody):
@@ -40,21 +50,21 @@ def leg_pose(phi: float, lean: float) -> np.ndarray:
     each joint's axis: rotation about +y by +q tilts a downward link toward -x.
     """
     q = np.zeros(16)
-    for side, off in (("left", 0), ("right", 5)):
+    for side in ("left", "right"):
         s = lambda name: int(np.sign(m.jnt_axis[m.joint(f"{side}_{name}").id][1]))  # noqa: E731
+        i = lambda name: J.index(f"{side}_{name}")  # noqa: E731
         thigh = -(phi + lean)          # absolute thigh pitch about +y (forward = negative)
         shin = phi - lean               # absolute shin pitch about +y
-        q[off + 2] = s("hip_pitch") * thigh
-        q[off + 3] = s("knee") * (shin - thigh)
-        q[off + 4] = s("ankle") * (0.0 - shin)
-    q[12:16] = 0.0
+        q[i("hip_pitch")] = s("hip_pitch") * thigh
+        q[i("knee")] = s("knee") * (shin - thigh)
+        q[i("ankle")] = s("ankle") * (0.0 - shin)
     return q
 
 
 # 2. sign check
 mujoco.mj_resetData(m, d)
 q0 = leg_pose(0.3, 0.0)
-d.qpos[7:] = q0
+set_q(q0)
 mujoco.mj_kinematics(m, d)
 lf, rf = d.site("left_foot").xpos.copy(), d.site("right_foot").xpos.copy()
 print(f"crouch 0.3 rad: left foot z {lf[2]*1000:.1f} x {lf[0]*1000:.1f} | right foot z {rf[2]*1000:.1f} x {rf[0]*1000:.1f} (should match)")
@@ -63,7 +73,7 @@ print(f"crouch 0.3 rad: left foot z {lf[2]*1000:.1f} x {lf[0]*1000:.1f} | right 
 def com_minus_ankle(q: np.ndarray) -> tuple[float, float]:
     """Trunk placed so the soles are on the floor; returns (CoM x - ankle x, trunk z)."""
     mujoco.mj_resetData(m, d)
-    d.qpos[7:] = q
+    set_q(q)
     mujoco.mj_kinematics(m, d)
     d.qpos[2] -= min(d.site("left_foot").xpos[2], d.site("right_foot").xpos[2])
     mujoco.mj_forward(m, d)
