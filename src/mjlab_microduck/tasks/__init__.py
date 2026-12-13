@@ -381,3 +381,12 @@ register_mjlab_task(
     rl_cfg=SoccatRlCfg,
     runner_cls=MicroduckOnPolicyRunner,
 )
+
+# Combined candidate: v2 reference + mirror loss + random whole-body weight 995-1150 g per reset.
+register_mjlab_task(
+    task_id="Mjlab-Velocity-Flat-SoCCat-MimicV2SymHat",
+    env_cfg=make_soccat_mimic_env_cfg(mass_kg=(0.9954, 1.15), ref="v2"),
+    play_env_cfg=make_soccat_mimic_env_cfg(play=True, mass_kg=(0.9954, 1.15), ref="v2"),
+    rl_cfg=SoccatRlCfg,
+    runner_cls=SoccatClockSymRunner,
+)
