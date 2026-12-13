@@ -1,4 +1,4 @@
-# SoCCat playground (PROTOTYPE, local only)
+# SoCCat playground
 
 An interactive real-time simulation of SoCCat that a human pokes at in the browser and an LLM drives
 through tools. The physics is the deployment-rehearsal setup (plain CPU MuJoCo, BAM XL330 servo

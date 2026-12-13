@@ -1,4 +1,4 @@
-"""Real-time interactive SoCCat simulation core (PROTOTYPE, local only).
+"""Real-time interactive SoCCat simulation core.
 
 Physics is the deployment-rehearsal setup (plain CPU MuJoCo, BAM XL330 actuators with the training
 command delay, 50 Hz policy), plus props: a mocap "pusher" sphere and a pool of cubes / balls that can

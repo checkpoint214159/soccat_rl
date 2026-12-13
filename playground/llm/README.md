@@ -1,4 +1,4 @@
-# On-board language agent (PROTOTYPE, local only)
+# On-board language agent
 
 Lets a person talk to the robot ("go to the red cube and push it a bit") using a small LLM that
 could run on the robot's board. The target is the same as Microduck: Radxa Zero 3 (RK3566, 4×

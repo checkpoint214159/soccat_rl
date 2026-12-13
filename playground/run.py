@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SoCCat interactive playground (PROTOTYPE, local only).
+"""SoCCat interactive playground.
 
     uv run playground/run.py                       # browser viewer on http://127.0.0.1:8080, API on :8765
     uv run playground/run.py --viewer native       # MuJoCo's own window (Ctrl + right-drag pushes bodies)
