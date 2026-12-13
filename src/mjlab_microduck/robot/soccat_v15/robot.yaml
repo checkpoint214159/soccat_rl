@@ -149,6 +149,12 @@ mass:
   print:
     wall_mm: 0.8
     infill: 0.15
+    # Thinner body shells (2026-12-13): the generator draws the shells with 1.6 mm walls (gen12.py WALL_REAL);
+    # they are printed at shell_wall_mm instead. build_mjcf.py scales the explicit kg of every part listed here
+    # by shell_wall_mm / design_wall_mm (the meshes keep their outer surface, so collision is unchanged).
+    design_wall_mm: 1.6
+    shell_wall_mm: 1.2
+    thin_shells: [FRONT, BACK, HEADSHELL, ARML, ARMR, leg_L_HAUNCH, leg_R_HAUNCH, leg_L_FOOT, leg_R_FOOT]
   servo_kg: 0.018
   servo_cases: []
   mesh_mass:

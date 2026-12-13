@@ -373,7 +373,7 @@
     <body name="trunk_base" pos="0 0 0.11161" childclass="soccat">
       <freejoint name="trunk_base_freejoint"/>
       <site name="imu" group="3" pos="0.01498 -0 0.03744"/>
-      <geom name="FRONT" type="mesh" mesh="FRONT" pos="0 0 0" mass="0.03857" rgba="0.95 0.9 0.8 1"/>
+      <geom name="FRONT" type="mesh" mesh="FRONT" pos="0 0 0" mass="0.0289275" rgba="0.95 0.9 0.8 1"/>
       <geom name="FRONT_0_collision" class="collision" mesh="FRONT_0" pos="0 0 0"/>
       <geom name="FRONT_1_collision" class="collision" mesh="FRONT_1" pos="0 0 0"/>
       <geom name="FRONT_10_collision" class="collision" mesh="FRONT_10" pos="0 0 0"/>
@@ -398,7 +398,7 @@
       <geom name="FRONT_7_collision" class="collision" mesh="FRONT_7" pos="0 0 0"/>
       <geom name="FRONT_8_collision" class="collision" mesh="FRONT_8" pos="0 0 0"/>
       <geom name="FRONT_9_collision" class="collision" mesh="FRONT_9" pos="0 0 0"/>
-      <geom name="BACK" type="mesh" mesh="BACK" pos="0 0 0" mass="0.0501" rgba="0.95 0.9 0.8 1"/>
+      <geom name="BACK" type="mesh" mesh="BACK" pos="0 0 0" mass="0.037575" rgba="0.95 0.9 0.8 1"/>
       <geom name="BACK_0_collision" class="collision" mesh="BACK_0" pos="0 0 0"/>
       <geom name="BACK_1_collision" class="collision" mesh="BACK_1" pos="0 0 0"/>
       <geom name="BACK_10_collision" class="collision" mesh="BACK_10" pos="0 0 0"/>
@@ -560,7 +560,7 @@
             <geom name="leg_L_TPO_collision" class="collision" mesh="leg_L_TPO" pos="-0.00399 -0.04236 0.01744"/>
             <geom name="leg_L_THIGH" type="mesh" mesh="leg_L_THIGH" pos="-0.00399 -0.04236 0.01744" mass="0.01587" rgba="0.95 0.9 0.8 1"/>
             <geom name="leg_L_THIGH_collision" class="collision" mesh="leg_L_THIGH" pos="-0.00399 -0.04236 0.01744"/>
-            <geom name="leg_L_HAUNCH" type="mesh" mesh="leg_L_HAUNCH" pos="-0.00399 -0.04236 0.01744" mass="0.03385" rgba="0.95 0.9 0.8 1"/>
+            <geom name="leg_L_HAUNCH" type="mesh" mesh="leg_L_HAUNCH" pos="-0.00399 -0.04236 0.01744" mass="0.0253875" rgba="0.95 0.9 0.8 1"/>
             <geom name="leg_L_HAUNCH_0_collision" class="collision" mesh="leg_L_HAUNCH_0" pos="-0.00399 -0.04236 0.01744"/>
             <geom name="leg_L_TPI" type="mesh" mesh="leg_L_TPI" pos="-0.00399 -0.04236 0.01744" mass="0.00141697" rgba="0.95 0.9 0.8 1"/>
             <geom name="leg_L_TPI_collision" class="collision" mesh="leg_L_TPI" pos="-0.00399 -0.04236 0.01744"/>
@@ -596,7 +596,7 @@
                 <joint name="left_ankle" axis="0 1 0" range="-1.5708 1.5708"/>  <!-- id 5, v1.5 model -->
                 <geom name="leg_L_AS" type="mesh" mesh="leg_L_AS" pos="0.03169 -0.0407 0.08123" mass="0.018" rgba="0.95 0.9 0.8 1"/>
                 <geom name="leg_L_AS_collision" class="collision" mesh="leg_L_AS" pos="0.03169 -0.0407 0.08123"/>
-                <geom name="leg_L_FOOT" type="mesh" mesh="leg_L_FOOT" pos="0.03169 -0.0407 0.08123" mass="0.02216" rgba="0.95 0.9 0.8 1"/>
+                <geom name="leg_L_FOOT" type="mesh" mesh="leg_L_FOOT" pos="0.03169 -0.0407 0.08123" mass="0.01662" rgba="0.95 0.9 0.8 1"/>
                 <geom name="leg_L_FOOT_0_collision" class="collision" mesh="leg_L_FOOT_0" pos="0.03169 -0.0407 0.08123"/>
                 <geom name="leg_L_FOOT_1_collision" class="collision" mesh="leg_L_FOOT_1" pos="0.03169 -0.0407 0.08123"/>
                 <geom name="leg_L_FOOT_10_collision" class="collision" mesh="leg_L_FOOT_10" pos="0.03169 -0.0407 0.08123"/>
@@ -665,7 +665,7 @@
             <geom name="leg_R_TPO_collision" class="collision" mesh="leg_R_TPO" pos="-0.00399 0.04236 0.01744"/>
             <geom name="leg_R_THIGH" type="mesh" mesh="leg_R_THIGH" pos="-0.00399 0.04236 0.01744" mass="0.01587" rgba="0.95 0.9 0.8 1"/>
             <geom name="leg_R_THIGH_collision" class="collision" mesh="leg_R_THIGH" pos="-0.00399 0.04236 0.01744"/>
-            <geom name="leg_R_HAUNCH" type="mesh" mesh="leg_R_HAUNCH" pos="-0.00399 0.04236 0.01744" mass="0.03385" rgba="0.95 0.9 0.8 1"/>
+            <geom name="leg_R_HAUNCH" type="mesh" mesh="leg_R_HAUNCH" pos="-0.00399 0.04236 0.01744" mass="0.0253875" rgba="0.95 0.9 0.8 1"/>
             <geom name="leg_R_HAUNCH_0_collision" class="collision" mesh="leg_R_HAUNCH_0" pos="-0.00399 0.04236 0.01744"/>
             <geom name="leg_R_TPI" type="mesh" mesh="leg_R_TPI" pos="-0.00399 0.04236 0.01744" mass="0.00141697" rgba="0.95 0.9 0.8 1"/>
             <geom name="leg_R_TPI_collision" class="collision" mesh="leg_R_TPI" pos="-0.00399 0.04236 0.01744"/>
@@ -701,7 +701,7 @@
                 <joint name="right_ankle" axis="0 -1 0" range="-1.5708 1.5708"/>  <!-- id 10, v1.5 model -->
                 <geom name="leg_R_AS" type="mesh" mesh="leg_R_AS" pos="0.03169 0.0407 0.08123" mass="0.018" rgba="0.95 0.9 0.8 1"/>
                 <geom name="leg_R_AS_collision" class="collision" mesh="leg_R_AS" pos="0.03169 0.0407 0.08123"/>
-                <geom name="leg_R_FOOT" type="mesh" mesh="leg_R_FOOT" pos="0.03169 0.0407 0.08123" mass="0.02216" rgba="0.95 0.9 0.8 1"/>
+                <geom name="leg_R_FOOT" type="mesh" mesh="leg_R_FOOT" pos="0.03169 0.0407 0.08123" mass="0.01662" rgba="0.95 0.9 0.8 1"/>
                 <geom name="leg_R_FOOT_0_collision" class="collision" mesh="leg_R_FOOT_0" pos="0.03169 0.0407 0.08123"/>
                 <geom name="leg_R_FOOT_1_collision" class="collision" mesh="leg_R_FOOT_1" pos="0.03169 0.0407 0.08123"/>
                 <geom name="leg_R_FOOT_10_collision" class="collision" mesh="leg_R_FOOT_10" pos="0.03169 0.0407 0.08123"/>
@@ -742,7 +742,7 @@
         <geom name="S12_collision" class="collision" mesh="S12" pos="0.00547 0 -0.09002"/>
         <body name="head_pitch" pos="0.00931 0 0.02907">
           <joint name="head_pitch" axis="0 1 0" range="-0.2618 0.1745"/>  <!-- id 12, v1.5 model (+ = nod down) -->
-          <geom name="HEADSHELL" type="mesh" mesh="HEADSHELL" pos="-0.00384 0 -0.11909" mass="0.08266" rgba="0.95 0.9 0.8 1"/>
+          <geom name="HEADSHELL" type="mesh" mesh="HEADSHELL" pos="-0.00384 0 -0.11909" mass="0.061995" rgba="0.95 0.9 0.8 1"/>
           <geom name="HEADSHELL_0_collision" class="collision" mesh="HEADSHELL_0" pos="-0.00384 0 -0.11909"/>
           <geom name="HEADSHELL_1_collision" class="collision" mesh="HEADSHELL_1" pos="-0.00384 0 -0.11909"/>
           <geom name="HEADSHELL_10_collision" class="collision" mesh="HEADSHELL_10" pos="-0.00384 0 -0.11909"/>
@@ -828,7 +828,7 @@
           <joint name="left_shoulder_roll" axis="1 0 0" range="-0.1396 1.7453"/>  <!-- id 14, v1.5 model (+ = arm out, both sides; v0.9f roll servo in the arm top) -->
           <geom name="SRL" type="mesh" mesh="SRL" pos="-0.00849 -0.07844 -0.04571" mass="0.018" rgba="0.95 0.9 0.8 1"/>
           <geom name="SRL_collision" class="collision" mesh="SRL" pos="-0.00849 -0.07844 -0.04571"/>
-          <geom name="ARML" type="mesh" mesh="ARML" pos="-0.00849 -0.07844 -0.04571" mass="0.03359" rgba="0.95 0.9 0.8 1"/>
+          <geom name="ARML" type="mesh" mesh="ARML" pos="-0.00849 -0.07844 -0.04571" mass="0.0251925" rgba="0.95 0.9 0.8 1"/>
           <geom name="ARML_0_collision" class="collision" mesh="ARML_0" pos="-0.00849 -0.07844 -0.04571"/>
           <geom name="ARML_1_collision" class="collision" mesh="ARML_1" pos="-0.00849 -0.07844 -0.04571"/>
           <geom name="ARML_10_collision" class="collision" mesh="ARML_10" pos="-0.00849 -0.07844 -0.04571"/>
@@ -885,7 +885,7 @@
           <joint name="right_shoulder_roll" axis="-1 0 0" range="-0.1396 1.7453"/>  <!-- id 16, v1.5 model (+ = arm out, both sides; v0.9f roll servo in the arm top) -->
           <geom name="SRR" type="mesh" mesh="SRR" pos="-0.00849 0.07844 -0.04571" mass="0.018" rgba="0.95 0.9 0.8 1"/>
           <geom name="SRR_collision" class="collision" mesh="SRR" pos="-0.00849 0.07844 -0.04571"/>
-          <geom name="ARMR" type="mesh" mesh="ARMR" pos="-0.00849 0.07844 -0.04571" mass="0.03359" rgba="0.95 0.9 0.8 1"/>
+          <geom name="ARMR" type="mesh" mesh="ARMR" pos="-0.00849 0.07844 -0.04571" mass="0.0251925" rgba="0.95 0.9 0.8 1"/>
           <geom name="ARMR_0_collision" class="collision" mesh="ARMR_0" pos="-0.00849 0.07844 -0.04571"/>
           <geom name="ARMR_1_collision" class="collision" mesh="ARMR_1" pos="-0.00849 0.07844 -0.04571"/>
           <geom name="ARMR_10_collision" class="collision" mesh="ARMR_10" pos="-0.00849 0.07844 -0.04571"/>

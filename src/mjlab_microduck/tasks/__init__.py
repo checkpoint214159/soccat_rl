@@ -384,10 +384,10 @@ register_mjlab_task(
 
 from dataclasses import replace as _dc_replace
 
-# SoCCat v1.5 (PROTOTYPE): flexible tail, infill masses, BAM XL330 at P gain 400.
+# SoCCat v1.5 (PROTOTYPE): flexible tail, infill masses, 1.2 mm shells, BAM XL330 at P gain 400.
 #   -V15            : the microduck velocity recipe (v1.4 froze with it at 995 g; kept as a baseline).
 #   -V15-MimicV2SymHat: the v1.4 winner (v2 reference gait, mirror loss) with the same +15 % weight margin:
-#                       1029 g (the model) to 1185 g per reset.
+#                       942 g (the model) to 1085 g per reset.
 #   -V15-Mimic-Mass<g>: fixed-weight evaluation twins.
 register_mjlab_task(
     task_id="Mjlab-Velocity-Flat-SoCCat-V15",
@@ -398,12 +398,12 @@ register_mjlab_task(
 )
 register_mjlab_task(
     task_id="Mjlab-Velocity-Flat-SoCCat-V15-MimicV2SymHat",
-    env_cfg=make_soccat_mimic_env_cfg(variant="v15", mass_kg=(1.0292, 1.185), ref="v2"),
-    play_env_cfg=make_soccat_mimic_env_cfg(play=True, variant="v15", mass_kg=(1.0292, 1.185), ref="v2"),
+    env_cfg=make_soccat_mimic_env_cfg(variant="v15", mass_kg=(0.9416, 1.085), ref="v2"),
+    play_env_cfg=make_soccat_mimic_env_cfg(play=True, variant="v15", mass_kg=(0.9416, 1.085), ref="v2"),
     rl_cfg=_dc_replace(SoccatRlCfg, experiment_name="soccat_v15_mimic", run_name="soccat_v15_mimic"),
     runner_cls=SoccatClockSymRunner,
 )
-for _g in (1029, 1100, 1185):
+for _g in (942, 1015, 1085):
     register_mjlab_task(
         task_id=f"Mjlab-Velocity-Flat-SoCCat-V15-Mimic-Mass{_g}",
         env_cfg=make_soccat_mimic_env_cfg(variant="v15", mass_kg=(_g / 1000, _g / 1000), ref="v2"),

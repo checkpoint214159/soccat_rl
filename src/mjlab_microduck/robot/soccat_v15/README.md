@@ -14,7 +14,7 @@ Replaces the v1.0 package (903 g, 14 joints).
 - `v15_generator/`: the scripts that build the model (needs the `v09f_arm` STLs alongside).
 
 ## Model
-- Mass 1046.8 g as exported, 1029.2 g after infill and tail (see below) (v1.0 was 903 g). CoM 137–138 mm above the ground at STAND, centred over the paws; balance margin 20.3 mm.
+- Mass 1046.8 g as exported, 941.6 g after infill, tail and thinner shells (see below) (v1.0 was 903 g). CoM 137–138 mm above the ground at STAND, centred over the paws; balance margin 20.3 mm.
 - 16 joints: legs 1–10 (Microduck order, axes and STAND), neck yaw 11, head pitch 12,
   left shoulder pitch 13, left shoulder roll 14, right shoulder pitch 15, right shoulder roll 16 (qpos order = id order).
 - Arms are 2 DOF (v0.9f arm): shoulder pitch (+ = forward), then shoulder roll (+ = out), roll servo in the arm top.
@@ -47,14 +47,17 @@ Replaces the v1.0 package (903 g, 14 joints).
   shoulder-ball weights match this setting.
   - The 61 parts weighed as solid plastic (kg = density × volume, closed mesh) are re-weighed at build time:
     74.0 g → 56.4 g.
-  - Shells and the designer's other figures are unchanged. The shells work out to ~1.6 mm walls; printing them at
-    1.2 mm would save ~85 g, but that is a design change.
-  - Model mass: 1046.8 g → 1029.2 g, tail included.
+  - The designer's other figures are unchanged.
+- Thinner shells (2026-12-13): the 9 body shells (FRONT, BACK, HEADSHELL, ARM*, HAUNCH*, FOOT*) are drawn with
+  1.6 mm walls and printed at 1.2 mm (`mass.print.shell_wall_mm`): 350.5 g → 262.9 g. The meshes keep their outer
+  surface, so collision is unchanged.
+  - Model mass: 1046.8 g → 941.6 g, tail included. CoM 136.7 mm above the floor at STAND, centred over the paws.
+  - BAM at P gain 400 now stands with a 4.7–5.9° lean (6.4–8.6° before thinning).
 - Servos (2026-12-13): XML kp 1.1 = XL330-M288-T Position P Gain 400, the factory default (ROBOTIS e-manual:
   address 84, range 0–16383). The manual rates the servo at 3.7–6.0 V, 0.52 N·m stall at 5 V.
   - The plain MuJoCo position servo has none of the XL330 gearbox's load-dependent friction, so in the plain viewer it
     still tips over at kp 1.1 (it needs ~1.65). With the BAM XL330 model, which training uses, P gain 400 stands
-    (6–9° lean).
+    (4.7–5.9° lean after thinning the shells).
 - Servo stiffness: XML kp 0.55 corresponds to XL330 firmware P gain 200 (Microduck's setting). With the BAM XL330 model
   (metal gears on hip pitch and knee) holding STAND at 6.5–7.4 V:
 

@@ -7,7 +7,8 @@ on it unchanged apart from the robot:
   - 16 actuated joints, in the same order and with the same names as v1.4. The leg pivots are within 3 mm of
     v1.4's, so v1.4's reference gait and mirror tables carry over.
   - A flexible USB tail: 4 segments with passive_tail{i}_{pitch,yaw} spring hinges, 9 g in total.
-  - 1029 g, with solid printed parts re-weighed as 0.8 mm walls + 15 % infill.
+  - 941.6 g: solid printed parts re-weighed as 0.8 mm walls + 15 % infill, body shells at 1.2 mm walls
+    (designed 1.6 mm).
 - Collision for walking: the two sole boxes and the tail. The tail lies on the floor at STAND, so it has to
   touch the floor. Every other geom, including the per-part `*_collision` hulls the model also carries for
   falls and viewing, is disabled, as for v1.4 and microduck's robot_walk.xml.
@@ -31,7 +32,7 @@ from mjlab_microduck.robot.microduck_constants import _BAM_ACTUATOR_KWARGS
 
 SOCCAT_V15_DIR: Path = Path(os.path.dirname(__file__)) / "soccat_v15"
 SOCCAT_V15_XML: Path = SOCCAT_V15_DIR / "robot_soccat.xml"
-SOCCAT_V15_MASS_KG = 1.0292  # mj_getTotalmass of robot_soccat.xml (tail and infill included)
+SOCCAT_V15_MASS_KG = 0.9416  # mj_getTotalmass of robot_soccat.xml (tail, infill and 1.2 mm shells included)
 SOCCAT_V15_KP_FW = 400.0
 
 

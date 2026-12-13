@@ -65,12 +65,17 @@ def stl_volume_area(path: Path):
 
 PRINT = MASS.get("print")
 INFILLED = {}   # mesh -> (solid kg, printed kg)
+THINNED = {}    # mesh -> (1.6 mm shell kg, thinned shell kg)
 
 
 def mesh_kg(m: str):
     """The mesh's mass: robot.yaml's figure, or, for a part weighed as solid plastic, walls + infill (mass.print)."""
     e = MASS.get("mesh_mass", {}).get(m, {})
     kg = e.get("kg")
+    if kg is not None and PRINT and m in PRINT.get("thin_shells", []):
+        new = kg * PRINT["shell_wall_mm"] / PRINT["design_wall_mm"]
+        THINNED[m] = (kg, new)
+        return new
     if kg is None or PRINT is None or e.get("inertia", "exact") != "exact":
         return kg
     vol, area, closed = stl_volume_area(MESHPATH / f"{m}.stl")
@@ -284,6 +289,9 @@ if __name__ == "__main__":
     (HERE / "scene_soccat.xml").write_text(build_scene_xml())
     print(f"wrote robot_soccat.xml, scene_soccat.xml (model {R['model']}, {len(JOINTS)} joints"
           f"{f', tail {len(tail_joint_names())} passive joints' if TAIL else ''})")
+    if THINNED:
+        print(f"shells {PRINT['design_wall_mm']} -> {PRINT['shell_wall_mm']} mm: {len(THINNED)} parts, "
+              f"{sum(a for a, _ in THINNED.values()) * 1000:.1f} g -> {sum(b for _, b in THINNED.values()) * 1000:.1f} g")
     if INFILLED:
         print(f"infill ({PRINT['wall_mm']} mm walls, {PRINT['infill']:.0%}): {len(INFILLED)} solid parts, "
               f"{sum(a for a, _ in INFILLED.values()) * 1000:.1f} g -> {sum(b for _, b in INFILLED.values()) * 1000:.1f} g")
