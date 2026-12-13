@@ -355,3 +355,20 @@ for _suffix, _runner in (("Mimic", MicroduckOnPolicyRunner), ("MimicSym", Soccat
         rl_cfg=SoccatRlCfg,
         runner_cls=_runner,
     )
+
+# Hat: MimicSym with a random whole-body weight 995-1069 g per reset, plus fixed-weight eval twins.
+register_mjlab_task(
+    task_id="Mjlab-Velocity-Flat-SoCCat-MimicSymHat",
+    env_cfg=make_soccat_mimic_env_cfg(mass_kg=(0.9954, 1.069)),
+    play_env_cfg=make_soccat_mimic_env_cfg(play=True, mass_kg=(0.9954, 1.069)),
+    rl_cfg=SoccatRlCfg,
+    runner_cls=SoccatClockSymRunner,
+)
+for _g in (995, 1069, 1150):
+    register_mjlab_task(
+        task_id=f"Mjlab-Velocity-Flat-SoCCat-Mimic-Mass{_g}",
+        env_cfg=make_soccat_mimic_env_cfg(mass_kg=(_g / 1000, _g / 1000)),
+        play_env_cfg=make_soccat_mimic_env_cfg(play=True, mass_kg=(_g / 1000, _g / 1000)),
+        rl_cfg=SoccatRlCfg,
+        runner_cls=MicroduckOnPolicyRunner,
+    )
