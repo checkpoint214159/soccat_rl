@@ -116,3 +116,15 @@ SOCCAT_VARIANT_ROBOTS = {
     "light": _replace(SOCCAT_WALK_ROBOT_CFG, spec_fn=get_soccat_spec_scaled),
     "crouch": _replace(SOCCAT_WALK_ROBOT_CFG, init_state=SOCCAT_CROUCH_FRAME),
 }
+
+# SoCCat v1.5 (soccat_v15_constants): flexible tail, infill masses, BAM P gain 400.
+from mjlab_microduck.robot.soccat_v15_constants import (  # noqa: E402
+    SOCCAT_V15_KP200_ROBOT_CFG,
+    SOCCAT_V15_MASS_KG,
+    SOCCAT_V15_WALK_ROBOT_CFG,
+)
+
+SOCCAT_VARIANT_ROBOTS["v15"] = SOCCAT_V15_WALK_ROBOT_CFG
+SOCCAT_VARIANT_ROBOTS["v15_kp200"] = SOCCAT_V15_KP200_ROBOT_CFG
+# Each variant's own model mass: the reference for whole-body mass_kg ranges (scale = kg / model mass).
+SOCCAT_VARIANT_MASS_KG = {"v15": SOCCAT_V15_MASS_KG, "v15_kp200": SOCCAT_V15_MASS_KG}

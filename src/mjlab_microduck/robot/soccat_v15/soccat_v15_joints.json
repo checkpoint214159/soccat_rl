@@ -1,0 +1,448 @@
+{
+ "model": "v1.5",
+ "mass_g": 1046.8,
+ "com_height_mm_at_stand": 137.2,
+ "stand_height_mm": 118.9,
+ "joints": [
+  {
+   "id": 1,
+   "name": "left_hip_yaw",
+   "parent": "trunk_base",
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "point_mm": [
+    5.98,
+    12.79,
+    -4.98
+   ],
+   "servo_limit_deg": [
+    -25,
+    30
+   ],
+   "collision_free_from_stand_deg": [
+    -22,
+    30
+   ],
+   "stand_rad": 0.0
+  },
+  {
+   "id": 2,
+   "name": "left_hip_roll",
+   "parent": "left_hip_yaw",
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "point_mm": [
+    22.43,
+    12.79,
+    -17.44
+   ],
+   "servo_limit_deg": [
+    -22,
+    22
+   ],
+   "collision_free_from_stand_deg": [
+    -17,
+    22
+   ],
+   "stand_rad": 0.0
+  },
+  {
+   "id": 3,
+   "name": "left_hip_pitch",
+   "parent": "left_hip_roll",
+   "axis": [
+    0,
+    1,
+    0
+   ],
+   "point_mm": [
+    3.99,
+    42.36,
+    -17.44
+   ],
+   "servo_limit_deg": [
+    -90,
+    90
+   ],
+   "collision_free_from_stand_deg": [
+    -63,
+    37
+   ],
+   "stand_rad": -0.4579
+  },
+  {
+   "id": 4,
+   "name": "left_knee",
+   "parent": "left_hip_pitch",
+   "axis": [
+    0,
+    -1,
+    0
+   ],
+   "point_mm": [
+    -31.69,
+    42.36,
+    -39.37
+   ],
+   "servo_limit_deg": [
+    -90,
+    90
+   ],
+   "collision_free_from_stand_deg": [
+    -89,
+    44
+   ],
+   "stand_rad": -0.0049
+  },
+  {
+   "id": 5,
+   "name": "left_ankle",
+   "parent": "left_knee",
+   "axis": [
+    0,
+    1,
+    0
+   ],
+   "point_mm": [
+    -31.69,
+    40.7,
+    -81.23
+   ],
+   "servo_limit_deg": [
+    -90,
+    90
+   ],
+   "collision_free_from_stand_deg": [
+    -65,
+    64
+   ],
+   "stand_rad": 0.453
+  },
+  {
+   "id": 6,
+   "name": "right_hip_yaw",
+   "parent": "trunk_base",
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "point_mm": [
+    5.98,
+    -12.79,
+    -4.98
+   ],
+   "servo_limit_deg": [
+    -30,
+    25
+   ],
+   "collision_free_from_stand_deg": [
+    -22,
+    30
+   ],
+   "stand_rad": -0.0
+  },
+  {
+   "id": 7,
+   "name": "right_hip_roll",
+   "parent": "right_hip_yaw",
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "point_mm": [
+    22.43,
+    -12.79,
+    -17.44
+   ],
+   "servo_limit_deg": [
+    -22,
+    22
+   ],
+   "collision_free_from_stand_deg": [
+    -17,
+    22
+   ],
+   "stand_rad": -0.0
+  },
+  {
+   "id": 8,
+   "name": "right_hip_pitch",
+   "parent": "right_hip_roll",
+   "axis": [
+    0,
+    -1,
+    0
+   ],
+   "point_mm": [
+    3.99,
+    -42.36,
+    -17.44
+   ],
+   "servo_limit_deg": [
+    -90,
+    90
+   ],
+   "collision_free_from_stand_deg": [
+    -63,
+    37
+   ],
+   "stand_rad": 0.4579
+  },
+  {
+   "id": 9,
+   "name": "right_knee",
+   "parent": "right_hip_pitch",
+   "axis": [
+    0,
+    1,
+    0
+   ],
+   "point_mm": [
+    -31.69,
+    -42.36,
+    -39.37
+   ],
+   "servo_limit_deg": [
+    -90,
+    90
+   ],
+   "collision_free_from_stand_deg": [
+    -89,
+    44
+   ],
+   "stand_rad": 0.0049
+  },
+  {
+   "id": 10,
+   "name": "right_ankle",
+   "parent": "right_knee",
+   "axis": [
+    0,
+    -1,
+    0
+   ],
+   "point_mm": [
+    -31.69,
+    -40.7,
+    -81.23
+   ],
+   "servo_limit_deg": [
+    -90,
+    90
+   ],
+   "collision_free_from_stand_deg": [
+    -65,
+    64
+   ],
+   "stand_rad": -0.453
+  },
+  {
+   "id": 11,
+   "name": "neck_yaw",
+   "parent": "trunk_base",
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "point_mm": [
+    -5.47,
+    0.0,
+    90.02
+   ],
+   "servo_limit_deg": [
+    -90,
+    90
+   ],
+   "collision_free_from_stand_deg": [
+    -90,
+    90
+   ],
+   "stand_rad": 0.0
+  },
+  {
+   "id": 12,
+   "name": "head_pitch",
+   "parent": "neck_yaw",
+   "axis": [
+    0,
+    1,
+    0
+   ],
+   "point_mm": [
+    3.84,
+    0.0,
+    119.09
+   ],
+   "servo_limit_deg": [
+    -15,
+    10
+   ],
+   "collision_free_from_stand_deg": [
+    -15,
+    10
+   ],
+   "stand_rad": 0.0
+  },
+  {
+   "id": 13,
+   "name": "left_shoulder_pitch",
+   "parent": "trunk_base",
+   "axis": [
+    0,
+    -1,
+    0
+   ],
+   "point_mm": [
+    8.49,
+    44.19,
+    67.01
+   ],
+   "servo_limit_deg": [
+    -140,
+    150
+   ],
+   "collision_free_from_stand_deg": [
+    -140,
+    150
+   ],
+   "stand_rad": 0.0
+  },
+  {
+   "id": 14,
+   "name": "left_shoulder_roll",
+   "parent": "left_shoulder_pitch",
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "point_mm": [
+    8.49,
+    78.44,
+    45.71
+   ],
+   "servo_limit_deg": [
+    -8,
+    100
+   ],
+   "collision_free_from_stand_deg": [
+    -8,
+    100
+   ],
+   "stand_rad": 0.0
+  },
+  {
+   "id": 15,
+   "name": "right_shoulder_pitch",
+   "parent": "trunk_base",
+   "axis": [
+    0,
+    -1,
+    0
+   ],
+   "point_mm": [
+    8.49,
+    -44.19,
+    67.01
+   ],
+   "servo_limit_deg": [
+    -140,
+    150
+   ],
+   "collision_free_from_stand_deg": [
+    -140,
+    150
+   ],
+   "stand_rad": 0.0
+  },
+  {
+   "id": 16,
+   "name": "right_shoulder_roll",
+   "parent": "right_shoulder_pitch",
+   "axis": [
+    -1,
+    0,
+    0
+   ],
+   "point_mm": [
+    8.49,
+    -78.44,
+    45.71
+   ],
+   "servo_limit_deg": [
+    -8,
+    100
+   ],
+   "collision_free_from_stand_deg": [
+    -8,
+    100
+   ],
+   "stand_rad": 0.0
+  }
+ ],
+ "poses": {
+  "stand": [
+   0.0,
+   0.0,
+   -0.4579,
+   -0.0049,
+   0.453,
+   -0.0,
+   -0.0,
+   0.4579,
+   0.0049,
+   -0.453,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "crouch_sit": [
+   0.0,
+   0.0,
+   -0.0565,
+   0.7456,
+   0.8021,
+   -0.0,
+   -0.0,
+   0.0565,
+   -0.7456,
+   -0.8021,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "rump_sit_legs": [
+   0.0,
+   0.0,
+   -1.5051,
+   -0.0049,
+   0.8021,
+   -0.0,
+   -0.0,
+   1.5051,
+   0.0049,
+   -0.8021,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ]
+ }
+}

@@ -161,15 +161,17 @@ MIMIC_CONTACT_WEIGHT = 1.0
 def make_soccat_mimic_env_cfg(play: bool = False, variant: str = "base",
                               mass_kg: tuple[float, float] | None = None, ref: str = "v1"):
     """mass_kg: whole-body mass drawn per env at each reset from U(lo, hi) (equal = fixed weight),
-    replacing the trunk-only mass DR. None = the model's own 995 g with the stock DR."""
+    replacing the trunk-only mass DR. None = the model's own mass with the stock DR."""
     cfg = make_soccat_velocity_env_cfg(play=play, variant=variant)
     if mass_kg is not None:
         from mjlab_microduck.tasks.soccat_velocity_env_cfg import SOCCAT_V14_MASS_KG, scale_robot_mass
+        from mjlab_microduck.robot.soccat_constants import SOCCAT_VARIANT_MASS_KG
         from mjlab.managers.event_manager import EventTermCfg
+        base_kg = SOCCAT_VARIANT_MASS_KG.get(variant, SOCCAT_V14_MASS_KG)
         cfg.events.pop("randomize_mass_inertia", None)
         cfg.events["mass_scale"] = EventTermCfg(
             func=scale_robot_mass, mode="reset",
-            params={"scale_range": (mass_kg[0] / SOCCAT_V14_MASS_KG, mass_kg[1] / SOCCAT_V14_MASS_KG),
+            params={"scale_range": (mass_kg[0] / base_kg, mass_kg[1] / base_kg),
                     "asset_cfg": SceneEntityCfg("robot", body_names=(".*",))})
     cfg.commands[CLOCK] = GaitClockCommandCfg()
     clock_obs = ObservationTermCfg(func=generated_commands, params={"command_name": CLOCK})
