@@ -1,0 +1,135 @@
+"""Swappable walking policies for the playground.
+
+A policy turns robot signals + a (vx, vy, wz) command into 16 joint-position offsets from the
+STAND pose, once per 50 Hz control step. Anything with this interface can be plugged in:
+
+    class MyPolicy:
+        name = "my-policy"
+        description = "what it is, what it is good at"
+        limits = {"vx": (-0.2, 0.3), "vy": (-0.15, 0.15), "wz": (-1.0, 1.0)}   # sensible command range
+        def reset(self) -> None: ...                       # called on load, robot reset and switch
+        def act(self, s: Signals, cmd: np.ndarray) -> np.ndarray: ...   # -> (16,) offsets
+
+Register it in playground/policies.json as {"name": ..., "python": "module.path:ClassName"} (the
+module must be importable, e.g. put it in playground/), or drop an ONNX in a --policy-dir.
+ONNX policies with a 67-D input are plain velocity policies; 69-D ones also get the gait clock.
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+REF_GAIT = ROOT / "src/mjlab_microduck/robot/soccat/ref_gait.npz"
+DEFAULT_LIMITS = {"vx": (-0.2, 0.3), "vy": (-0.15, 0.15), "wz": (-1.0, 1.0)}
+
+
+@dataclass
+class Signals:
+    """What a robot runtime can measure, in the training observation's units."""
+    gyro: np.ndarray            # (3,) IMU angular velocity, trunk frame, rad/s
+    gravity: np.ndarray         # (3,) gravity direction in the trunk frame (projected gravity)
+    joint_pos: np.ndarray       # (16,) joint positions minus the STAND pose, rad
+    joint_vel: np.ndarray       # (16,) rad/s
+    dt: float                   # control period, s
+
+
+class OnnxVelocityPolicy:
+    """An exported SoCCat velocity policy (obs normalizer baked in), 67-D or 69-D (gait clock)."""
+
+    def __init__(self, path: str | Path, name: str | None = None, description: str = "",
+                 limits: dict | None = None, clock_period: float | None = None):
+        import onnxruntime as ort
+        self.path = Path(path)
+        self.name = name or self.path.stem
+        self.sess = ort.InferenceSession(str(self.path), providers=["CPUExecutionProvider"])
+        self.in_name = self.sess.get_inputs()[0].name
+        self.obs_dim = int(self.sess.get_inputs()[0].shape[-1])
+        if self.obs_dim not in (67, 69):
+            raise ValueError(f"{self.path}: expected a 67-D or 69-D SoCCat policy, got {self.obs_dim}-D")
+        self.clock_period = None
+        if self.obs_dim == 69:
+            self.clock_period = clock_period or float(np.load(REF_GAIT)["period"])
+        self.description = description or (
+            f"{self.obs_dim}-D ONNX velocity policy" + (" with gait clock" if self.clock_period else ""))
+        self.limits = {k: tuple(v) for k, v in (limits or DEFAULT_LIMITS).items()}
+        self.reset()
+
+    def reset(self) -> None:
+        self.last_action = np.zeros(16, dtype=np.float32)
+        self.phase = 0.0
+
+    def act(self, s: Signals, cmd: np.ndarray) -> np.ndarray:
+        parts = [s.gyro, s.gravity, s.joint_pos, s.joint_vel, self.last_action,
+                 np.asarray(cmd, dtype=np.float32), np.zeros(10, dtype=np.float32)]
+        if self.clock_period:
+            a = 2 * np.pi * self.phase
+            parts.append(np.array([np.sin(a), np.cos(a)], dtype=np.float32))
+            self.phase = (self.phase + s.dt / self.clock_period) % 1.0
+        obs = np.concatenate(parts).astype(np.float32)[None]
+        self.last_action = self.sess.run(None, {self.in_name: obs})[0][0].astype(np.float32)
+        return self.last_action
+
+    def info(self) -> dict:
+        return {"name": self.name, "kind": "onnx", "path": str(self.path), "obs_dim": self.obs_dim,
+                "gait_clock_period_s": self.clock_period, "description": self.description,
+                "limits": self.limits}
+
+
+class PolicyRegistry:
+    """Named policy specs from policies.json plus any ONNX found in extra directories. Policies are
+    loaded lazily on first use and cached."""
+
+    def __init__(self, config: Path | None = None, extra_dirs: list[Path] = ()):
+        self.specs: dict[str, dict] = {}
+        self._cache: dict[str, object] = {}
+        self.default: str | None = None
+        if config and config.exists():
+            cfg = json.loads(config.read_text())
+            for spec in cfg.get("policies", []):
+                if "onnx" in spec:
+                    p = Path(spec["onnx"])
+                    spec["onnx"] = str(p if p.is_absolute() else (config.parent / p).resolve())
+                    if not Path(spec["onnx"]).exists():
+                        continue  # listed but not on this machine
+                self.specs[spec["name"]] = spec
+            self.default = cfg.get("default")
+        for d in extra_dirs:
+            for p in sorted(Path(d).glob("*.onnx")):
+                self.specs.setdefault(p.stem, {"name": p.stem, "onnx": str(p.resolve())})
+        if self.default not in self.specs:
+            self.default = next(iter(self.specs), None)
+
+    def names(self) -> list[str]:
+        return list(self.specs)
+
+    def get(self, name: str):
+        if name not in self.specs:
+            raise KeyError(f"unknown policy {name!r}; known: {', '.join(self.specs)}")
+        if name not in self._cache:
+            spec = dict(self.specs[name])
+            if "onnx" in spec:
+                self._cache[name] = OnnxVelocityPolicy(
+                    spec["onnx"], name=name, description=spec.get("description", ""),
+                    limits=spec.get("limits"), clock_period=spec.get("clock_period"))
+            else:
+                mod, cls = spec["python"].split(":")
+                obj = getattr(importlib.import_module(mod), cls)(**spec.get("kwargs", {}))
+                obj.name = name
+                self._cache[name] = obj
+        pol = self._cache[name]
+        pol.reset()
+        return pol
+
+    def describe(self) -> list[dict]:
+        out = []
+        for n, spec in self.specs.items():
+            d = {"name": n, "description": spec.get("description", ""), "default": n == self.default}
+            d["source"] = spec.get("onnx") or spec.get("python")
+            out.append(d)
+        return out

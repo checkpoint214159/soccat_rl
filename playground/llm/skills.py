@@ -1,0 +1,262 @@
+"""The robot's skill language for a small on-board LLM, its parser, and an executor on the playground API.
+
+A tiny model is good at turning "push the red cube a bit to the left" into a few short lines, and bad
+at closed-loop control, long JSON and arithmetic. So it emits a short program in a line-based command
+language; deterministic skills (closed-loop walk_to / go_to_object / turn, already in the sim, and
+the same intents a robot runtime offers) do the rest. Few output tokens matters: on a 4x Cortex-A55
+every generated token costs real time.
+
+    move DIR M   walk M metres; DIR = forward | back | left | right
+    turn DIR D   turn in place D degrees; DIR = left | right
+    go OBJ       walk up to an object and face it
+    push OBJ M   walk up to an object and push it M metres forward
+    face OBJ     turn to face an object (OBJ may also be "person")
+    come         walk to the person
+    say TEXT     say something short
+    stop         stop and stand still
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import urllib.request
+from dataclasses import dataclass, field
+
+VERBS = {"move": 2, "turn": 1, "go": 1, "push": 2, "face": 1, "come": 0, "say": -1, "stop": 0}
+MAX_MOVE_M, MAX_PUSH_M, MAX_TURN_DEG = 2.0, 1.0, 720.0
+
+# GBNF for llama.cpp (constrains the output to valid lines; object names are checked after parsing)
+GRAMMAR = r'''
+root   ::= line ("\n" line){0,7} "\n"?
+line   ::= move | turn | go | push | face | come | say | stop
+move   ::= "move " ("forward" | "back" | "left" | "right") " " num
+turn   ::= "turn " ("left" | "right") " " num
+go     ::= "go " name
+push   ::= "push " name " " num
+face   ::= "face " name
+come   ::= "come"
+say    ::= "say " [^\n]{1,80}
+stop   ::= "stop"
+num    ::= [0-9]{1,3} ("." [0-9]{1,2})?
+name   ::= [a-z_]{2,20}
+'''
+
+
+@dataclass
+class Step:
+    verb: str
+    args: list = field(default_factory=list)
+
+    def __str__(self):
+        """Word form, as the model writes it (move forward 0.3 / turn left 90)."""
+        if self.verb == "move":
+            f, l = self.args
+            parts = []
+            if f:
+                parts.append(f"move {'forward' if f > 0 else 'back'} {abs(f):g}")
+            if l:
+                parts.append(f"move {'left' if l > 0 else 'right'} {abs(l):g}")
+            return "\n".join(parts) or "move forward 0"
+        if self.verb == "turn":
+            return f"turn {'left' if self.args[0] >= 0 else 'right'} {abs(self.args[0]):g}"
+        return " ".join([self.verb, *[f"{a:g}" if isinstance(a, float) else str(a) for a in self.args]])
+
+
+class ParseError(ValueError):
+    pass
+
+
+def resolve_object(word: str, object_ids: list[str]) -> str:
+    """Map what the model wrote ('cube_red', 'red_cube', 'red', 'ball') to a known id."""
+    w = word.lower().strip(" .,'\"").replace(" ", "_")
+    if w in ("person", "human", "me", "user"):
+        return "person"
+    if w in object_ids:
+        return w
+    parts = set(w.split("_"))
+    hits = [o for o in object_ids if parts <= set(o.split("_")) or set(o.split("_")) <= parts]
+    if len(hits) == 1:
+        return hits[0]
+    hits = [o for o in object_ids if parts & set(o.split("_"))]
+    if len(hits) == 1:
+        return hits[0]
+    raise ParseError(f"unknown or ambiguous object {word!r} (known: {', '.join(object_ids) or 'none'})")
+
+
+def parse(text: str, object_ids: list[str]) -> list[Step]:
+    steps = []
+    for raw in text.strip().splitlines():
+        line = raw.strip().strip("`").strip()
+        line = re.sub(r"^(\d+[.)]|-|\*)\s*", "", line)  # tolerate list markers
+        if not line:
+            continue
+        verb, _, rest = line.partition(" ")
+        verb = verb.lower().rstrip(":")
+        if verb not in VERBS:
+            raise ParseError(f"unknown command {verb!r} in line {raw!r}")
+        if verb == "say":
+            steps.append(Step("say", [rest.strip().strip('"')]))
+            continue
+        toks = rest.split()
+        n = VERBS[verb]
+        if verb in ("go", "face"):
+            if not toks:
+                raise ParseError(f"{verb} needs an object: {raw!r}")
+            obj = resolve_object("_".join(toks), object_ids)
+            steps.append(Step("come") if (verb == "go" and obj == "person") else Step(verb, [obj]))
+            continue
+        if verb == "push":
+            if len(toks) < 2:
+                raise ParseError(f"push needs an object and a distance: {raw!r}")
+            obj = resolve_object("_".join(toks[:-1]), object_ids)
+            steps.append(Step("push", [obj, _num(toks[-1], raw, 0.0, MAX_PUSH_M)]))
+            continue
+        dirs = {"forward": (1, 0), "ahead": (1, 0), "back": (-1, 0), "backward": (-1, 0), "left": (0, 1),
+                "right": (0, -1)}
+        if toks and toks[0].lower() in dirs and len(toks) == 2:      # word form: move left 0.2 / turn right 90
+            d = toks[0].lower()
+            v = _num(toks[1], raw, 0, MAX_MOVE_M if verb == "move" else MAX_TURN_DEG)
+            if verb == "move":
+                fx, ly = dirs[d]
+                steps.append(Step("move", [fx * v, ly * v]))
+            elif d in ("left", "right"):
+                steps.append(Step("turn", [v if d == "left" else -v]))
+            else:
+                raise ParseError(f"turn needs left or right: {raw!r}")
+            continue
+        if len(toks) != n:
+            raise ParseError(f"{verb} takes {n} number(s): {raw!r}")
+        lim = {"move": MAX_MOVE_M, "turn": MAX_TURN_DEG}.get(verb, 0)
+        steps.append(Step(verb, [_num(t, raw, -lim, lim) for t in toks]))
+    if not steps:
+        raise ParseError("empty program")
+    return steps
+
+
+def _num(tok: str, raw: str, lo: float, hi: float) -> float:
+    try:
+        v = float(tok.rstrip("m°").replace("deg", ""))
+    except ValueError:
+        raise ParseError(f"not a number {tok!r} in {raw!r}") from None
+    if not lo <= v <= hi:
+        raise ParseError(f"{v} out of range [{lo}, {hi}] in {raw!r}")
+    return v
+
+
+# ----------------------------------------------------------------------------------------------
+# Scene summary: what the model is told about the world (short; on a robot it would come from
+# perception: the NPU detector for objects / people, ToF for distance).
+
+def _dir_words(fwd: float, left: float) -> str:
+    b = math.degrees(math.atan2(left, fwd))
+    if abs(b) <= 20:
+        w = "ahead"
+    elif abs(b) >= 160:
+        w = "behind"
+    elif 20 < b < 70:
+        w = "ahead-left"
+    elif -70 < b < -20:
+        w = "ahead-right"
+    elif b > 0:
+        w = "left" if b <= 110 else "behind-left"
+    else:
+        w = "right" if b >= -110 else "behind-right"
+    return f"{w} ({b:+.0f} deg)"
+
+
+def scene_summary(state: dict) -> str:
+    """state: the playground's /state (or the same shape from robot perception)."""
+    lines = []
+    objs = sorted(state.get("objects", []), key=lambda o: o["relative_to_robot"]["distance_m"])  # nearest first
+    if objs:
+        items = [f"{o['id']} {o['relative_to_robot']['distance_m']:.2f} m "
+                 f"{_dir_words(o['relative_to_robot']['forward_m'], o['relative_to_robot']['left_m'])}"
+                 for o in objs]
+        lines.append("Objects: " + "; ".join(items) + ".")
+    else:
+        lines.append("Objects: none.")
+    cam = state.get("camera")
+    if cam:
+        r = cam["camera_relative_to_robot"]
+        lines.append(f"Person: {r['distance_m']:.1f} m {_dir_words(r['forward_m'], r['left_m'])}.")
+    if state.get("robot", {}).get("fallen"):
+        lines.append("You have fallen over.")
+    return "\n".join(lines)
+
+
+# ----------------------------------------------------------------------------------------------
+# Executor on the playground HTTP API.
+
+class PlaygroundExecutor:
+    def __init__(self, url="http://127.0.0.1:8765"):
+        self.url = url
+
+    def _call(self, method, path, body=None, timeout=120):
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(self.url + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return {"error": json.loads(e.read() or b"{}").get("error", str(e))}
+
+    def state(self) -> dict:
+        return self._call("GET", "/state")
+
+    def _ok(self, res) -> tuple[bool, str]:
+        if "error" in res:
+            return False, res["error"]
+        b = res.get("behaviour", res)
+        if isinstance(b, dict) and b.get("status") in ("failed", "cancelled"):
+            return False, f"{b['kind']} {b['status']}: {b.get('message', '')}"
+        return True, (b.get("message", "") if isinstance(b, dict) else "")
+
+    def _person_xy(self):
+        st = self.state()
+        cam, rob = st["camera"]["position"], st["robot"]["position"]
+        return cam[0], cam[1], rob[0], rob[1]
+
+    def run(self, steps: list[Step], log=print) -> tuple[bool, list[str]]:
+        notes = []
+        for s in steps:
+            v, a = s.verb, s.args
+            if v == "move":
+                res = self._call("POST", "/walk_to", {"x": a[0], "y": a[1], "frame": "robot", "wait": True})
+            elif v == "turn":
+                res = self._call("POST", "/turn", {"heading_deg": a[0], "relative": True, "wait": True})
+            elif v == "go":
+                res = self._call("POST", "/go_to_object", {"id": a[0], "wait": True})
+            elif v == "push":
+                res = self._call("POST", "/go_to_object", {"id": a[0], "standoff": 0.05, "wait": True})
+                ok, msg = self._ok(res)
+                if ok:   # keep walking through the object's old position: it is shoved about a[1] m
+                    res = self._call("POST", "/walk_to", {"x": a[1] + 0.05, "y": 0.0, "frame": "robot",
+                                                          "speed": 0.15, "wait": True})
+            elif v == "face":
+                st = self.state()
+                if a[0] == "person":
+                    rel = st["camera"]["camera_relative_to_robot"]
+                else:
+                    rel = next(o["relative_to_robot"] for o in st["objects"] if o["id"] == a[0])
+                res = self._call("POST", "/turn", {"heading_deg": rel["bearing_deg"], "relative": True,
+                                                   "wait": True})
+            elif v == "come":
+                px, py, rx, ry = self._person_xy()
+                d = math.hypot(px - rx, py - ry)
+                k = max(0.0, (d - 0.3) / d) if d > 0 else 0.0   # stop 30 cm short of the person
+                res = self._call("POST", "/walk_to", {"x": rx + k * (px - rx), "y": ry + k * (py - ry),
+                                                      "heading_deg": math.degrees(math.atan2(py - ry, px - rx)),
+                                                      "wait": True})
+            elif v == "say":
+                res = self._call("POST", "/say", {"text": a[0]})
+            elif v == "stop":
+                res = self._call("POST", "/stop", {})
+            ok, msg = self._ok(res)
+            log(f"  {'ok ' if ok else 'FAIL'} {s}{(' -> ' + msg) if msg else ''}")
+            notes.append(f"{s}: {'ok' if ok else 'failed'} {msg}".strip())
+            if not ok:
+                return False, notes
+        return True, notes

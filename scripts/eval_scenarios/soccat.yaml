@@ -1,0 +1,49 @@
+# SoCCat v1.4 PROTOTYPE suite: microduck.yaml's walking batteries on Mjlab-Velocity-Flat-SoCCat.
+# No push / rise: they run in a body-collision task, and SoCCat only has the feet-only walk model so far.
+task: Mjlab-Velocity-Flat-SoCCat
+feet_sites: ".*_foot$"
+feet_contact_sensor: feet_ground_contact
+fall_tilt_deg: 60
+upright: {tilt_deg: 30, min_height: 0.08}
+batteries:
+  tracking:                                   # velocity tracking at fixed commands
+    seconds: 10
+    settle: 2                                 # ignore the first seconds (spawn transient, gait start-up)
+    groups:                                   # name: [vx m/s, vy m/s, wz rad/s] in the body frame
+      stand:          [0.0,  0.0,  0.0]
+      fwd 0.1:        [0.1,  0.0,  0.0]
+      fwd 0.2:        [0.2,  0.0,  0.0]
+      fwd 0.3:        [0.3,  0.0,  0.0]
+      back 0.2:       [-0.2, 0.0,  0.0]
+      left 0.15:      [0.0,  0.15, 0.0]
+      right 0.15:     [0.0, -0.15, 0.0]
+      turn +0.8:      [0.0,  0.0,  0.8]
+      turn -0.8:      [0.0,  0.0, -0.8]
+      fwd 0.2 +0.5:   [0.2,  0.0,  0.5]
+      fwd 0.2 -0.5:   [0.2,  0.0, -0.5]
+
+  drift:                                      # long straight walk: sideways drift and heading change
+    seconds: 20
+    settle: 2
+    command: [0.2, 0.0, 0.0]
+
+  stand:                                      # zero twist, body-pose commands (only VelStand-style
+    seconds: 8                                # policies are trained to follow them; others should
+    settle: 3                                 # at least not fall)
+    groups:                                   # name: body pose [x, y, z, roll, pitch, yaw] (m, rad)
+      neutral:        [0, 0, 0, 0, 0, 0]
+      roll +10:       [0, 0, 0, 0.1745, 0, 0]
+      roll -10:       [0, 0, 0, -0.1745, 0, 0]
+      pitch +10:      [0, 0, 0, 0, 0.1745, 0]
+      pitch -10:      [0, 0, 0, 0, -0.1745, 0]
+      z -2cm:         [0, 0, -0.02, 0, 0, 0]
+
+  video:                                      # one rendered rollout following a command schedule
+    seconds: 16
+    fps: 25
+    schedule:                                 # [start s, [vx, vy, wz]]
+      - [0,  [0.2, 0.0, 0.0]]
+      - [5,  [0.0, 0.15, 0.0]]
+      - [8,  [0.0, -0.15, 0.0]]
+      - [11, [0.0, 0.0, 0.8]]
+      - [14, [0.0, 0.0, 0.0]]

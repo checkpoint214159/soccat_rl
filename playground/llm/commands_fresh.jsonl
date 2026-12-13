@@ -1,0 +1,20 @@
+{"cmd": "march forward 60 cm", "objects": [], "expect": [["move 0.6 0"]]}
+{"cmd": "slide over to your right by 15 centimeters", "objects": [], "expect": [["move 0 -0.15"]]}
+{"cmd": "hop back 10 cm", "objects": [], "expect": [["move -0.1 0"]]}
+{"cmd": "make a left turn", "objects": [], "expect": [["turn 90"]]}
+{"cmd": "turn 60 degrees left", "objects": [], "expect": [["turn 60"]]}
+{"cmd": "veer right a little", "objects": [], "expect": [["turn -20"]]}
+{"cmd": "halt!", "objects": [], "expect": [["stop"]]}
+{"cmd": "say good night", "objects": [], "expect": [["say good night"]]}
+{"cmd": "trot over to the green ball", "objects": [["ball_green", 0.9, 0.4], ["cube_green", 0.4, -0.6]], "expect": [["go ball_green"]]}
+{"cmd": "go next to the small blue cube", "objects": [["small_cube_blue", 0.5, -0.5], ["big_box_red", 1.0, 0.5]], "expect": [["go small_cube_blue"]]}
+{"cmd": "push the yellow box 30 cm", "objects": [["cube_yellow", 0.6, 0.2]], "expect": [["push cube_yellow 0.3"]]}
+{"cmd": "give the red ball a push", "objects": [["ball_red", 0.5, 0.0], ["ball_blue", 0.5, 0.6]], "expect": [["push ball_red *"]]}
+{"cmd": "turn toward the purple cube", "objects": [["cube_purple", 0.2, -0.7]], "expect": [["face cube_purple"]]}
+{"cmd": "look at me", "objects": [["cube_red", 0.5, 0.0]], "person": [0.2, 1.4], "expect": [["face person"]]}
+{"cmd": "come over to me", "objects": [], "person": [-1.0, -1.0], "expect": [["come"]]}
+{"cmd": "walk to the closest ball", "objects": [["ball_red", 1.2, 0.0], ["ball_blue", 0.4, -0.3], ["cube_green", 0.2, 0.1]], "expect": [["go ball_blue"]]}
+{"cmd": "go to the object on your left", "objects": [["cube_orange", 0.0, 0.8], ["cube_blue", 0.1, -0.9]], "expect": [["go cube_orange"]]}
+{"cmd": "turn left, then push the ball", "objects": [["ball_yellow", 0.0, 0.5]], "expect": [["turn 90", "push ball_yellow *"]]}
+{"cmd": "go to the red cube, then the blue ball", "objects": [["cube_red", 0.6, 0.3], ["ball_blue", 1.0, -0.4]], "expect": [["go cube_red", "go ball_blue"]]}
+{"cmd": "back up 20 cm and say oops", "objects": [], "expect": [["move -0.2 0", "say oops"]]}

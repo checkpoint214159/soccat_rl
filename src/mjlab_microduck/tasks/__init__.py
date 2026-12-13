@@ -281,3 +281,142 @@ for _task_id, _make_cfg, _kw, _rl_cfg, _robot_cfg in _BACKLASH_TASKS:
         rl_cfg=_rl_cfg,
         runner_cls=MicroduckOnPolicyRunner,
     )
+
+# SoCCat v1.4: the microduck velocity recipe on the SoCCat model.
+from .soccat_velocity_env_cfg import SoccatRlCfg, make_soccat_velocity_env_cfg
+
+register_mjlab_task(
+    task_id="Mjlab-Velocity-Flat-SoCCat",
+    env_cfg=make_soccat_velocity_env_cfg(),
+    play_env_cfg=make_soccat_velocity_env_cfg(play=True),
+    rl_cfg=SoccatRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)
+
+# Experiment variants, all with free arms: why the v1.4 policy stands still.
+for _suffix, _variant in (("MetalLegs", "metal_legs"), ("Light", "light"), ("Crouch", "crouch")):
+    register_mjlab_task(
+        task_id=f"Mjlab-Velocity-Flat-SoCCat-{_suffix}",
+        env_cfg=make_soccat_velocity_env_cfg(variant=_variant),
+        play_env_cfg=make_soccat_velocity_env_cfg(play=True, variant=_variant),
+        rl_cfg=SoccatRlCfg,
+        runner_cls=MicroduckOnPolicyRunner,
+    )
+
+# Mass curriculum: 737 g -> 1069 g, plus fixed-weight twins for evaluation.
+from .soccat_velocity_env_cfg import make_soccat_mass_curriculum_env_cfg
+
+register_mjlab_task(
+    task_id="Mjlab-Velocity-Flat-SoCCat-MassCurriculum",
+    env_cfg=make_soccat_mass_curriculum_env_cfg(),
+    play_env_cfg=make_soccat_mass_curriculum_env_cfg(play=True),
+    rl_cfg=SoccatRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)
+for _g in (737, 995, 1069):
+    register_mjlab_task(
+        task_id=f"Mjlab-Velocity-Flat-SoCCat-Mass{_g}",
+        env_cfg=make_soccat_mass_curriculum_env_cfg(fixed_mass_kg=_g / 1000),
+        play_env_cfg=make_soccat_mass_curriculum_env_cfg(play=True, fixed_mass_kg=_g / 1000),
+        rl_cfg=SoccatRlCfg,
+        runner_cls=MicroduckOnPolicyRunner,
+    )
+
+# Exploration experiments: 995 g from scratch, one change each (soccat_experiments.py).
+from .soccat_experiments import (
+    SoccatExploreRlCfg,
+    make_soccat_antifreeze_env_cfg,
+    make_sym_runner,
+)
+
+SoccatSymRunner = make_sym_runner(MicroduckOnPolicyRunner, "mjlab_microduck.tasks.soccat_experiments.soccat_vel_symmetry")
+for _suffix, _mk, _rl, _runner in (
+    ("Explore", make_soccat_velocity_env_cfg, SoccatExploreRlCfg, MicroduckOnPolicyRunner),
+    ("Sym", make_soccat_velocity_env_cfg, SoccatRlCfg, SoccatSymRunner),
+    ("AntiFreeze", make_soccat_antifreeze_env_cfg, SoccatRlCfg, MicroduckOnPolicyRunner),
+):
+    register_mjlab_task(
+        task_id=f"Mjlab-Velocity-Flat-SoCCat-{_suffix}",
+        env_cfg=_mk(),
+        play_env_cfg=_mk(play=True),
+        rl_cfg=_rl,
+        runner_cls=_runner,
+    )
+
+# DeepMimic-style walking: imitation of a kinematic reference gait + gait clock obs (69-D actor).
+from .soccat_mimic import make_soccat_mimic_env_cfg
+
+SoccatClockSymRunner = make_sym_runner(MicroduckOnPolicyRunner, "mjlab_microduck.tasks.soccat_experiments.soccat_clock_symmetry")
+for _suffix, _runner in (("Mimic", MicroduckOnPolicyRunner), ("MimicSym", SoccatClockSymRunner)):
+    register_mjlab_task(
+        task_id=f"Mjlab-Velocity-Flat-SoCCat-{_suffix}",
+        env_cfg=make_soccat_mimic_env_cfg(),
+        play_env_cfg=make_soccat_mimic_env_cfg(play=True),
+        rl_cfg=SoccatRlCfg,
+        runner_cls=_runner,
+    )
+
+# Hat: MimicSym with a random whole-body weight 995-1069 g per reset, plus fixed-weight eval twins.
+register_mjlab_task(
+    task_id="Mjlab-Velocity-Flat-SoCCat-MimicSymHat",
+    env_cfg=make_soccat_mimic_env_cfg(mass_kg=(0.9954, 1.069)),
+    play_env_cfg=make_soccat_mimic_env_cfg(play=True, mass_kg=(0.9954, 1.069)),
+    rl_cfg=SoccatRlCfg,
+    runner_cls=SoccatClockSymRunner,
+)
+for _g in (995, 1069, 1150):
+    register_mjlab_task(
+        task_id=f"Mjlab-Velocity-Flat-SoCCat-Mimic-Mass{_g}",
+        env_cfg=make_soccat_mimic_env_cfg(mass_kg=(_g / 1000, _g / 1000)),
+        play_env_cfg=make_soccat_mimic_env_cfg(play=True, mass_kg=(_g / 1000, _g / 1000)),
+        rl_cfg=SoccatRlCfg,
+        runner_cls=MicroduckOnPolicyRunner,
+    )
+
+# Mimic v2 reference (side steps to ~0.15 m/s), no mirror loss (Mimic matched MimicSym without it).
+register_mjlab_task(
+    task_id="Mjlab-Velocity-Flat-SoCCat-MimicV2",
+    env_cfg=make_soccat_mimic_env_cfg(ref="v2"),
+    play_env_cfg=make_soccat_mimic_env_cfg(play=True, ref="v2"),
+    rl_cfg=SoccatRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)
+
+from dataclasses import replace as _dc_replace
+
+# SoCCat v1.5: flexible tail, infill masses, 1.2 mm shells, BAM XL330 at P gain 400.
+#   -V15            : the microduck velocity recipe (v1.4 froze with it at 995 g; kept as a baseline).
+#   -V15-MimicV2SymHat: the v1.4 winner (v2 reference gait, mirror loss) with the same +15 % weight margin:
+#                       942 g (the model) to 1085 g per reset.
+#   -V15-Mimic-Mass<g>: fixed-weight evaluation twins.
+register_mjlab_task(
+    task_id="Mjlab-Velocity-Flat-SoCCat-V15",
+    env_cfg=make_soccat_velocity_env_cfg(variant="v15"),
+    play_env_cfg=make_soccat_velocity_env_cfg(play=True, variant="v15"),
+    rl_cfg=_dc_replace(SoccatRlCfg, experiment_name="soccat_v15_velocity", run_name="soccat_v15_velocity"),
+    runner_cls=MicroduckOnPolicyRunner,
+)
+register_mjlab_task(
+    task_id="Mjlab-Velocity-Flat-SoCCat-V15-MimicV2SymHat",
+    env_cfg=make_soccat_mimic_env_cfg(variant="v15", mass_kg=(0.9416, 1.085), ref="v2"),
+    play_env_cfg=make_soccat_mimic_env_cfg(play=True, variant="v15", mass_kg=(0.9416, 1.085), ref="v2"),
+    rl_cfg=_dc_replace(SoccatRlCfg, experiment_name="soccat_v15_mimic", run_name="soccat_v15_mimic"),
+    runner_cls=SoccatClockSymRunner,
+)
+for _g in (942, 1015, 1085):
+    register_mjlab_task(
+        task_id=f"Mjlab-Velocity-Flat-SoCCat-V15-Mimic-Mass{_g}",
+        env_cfg=make_soccat_mimic_env_cfg(variant="v15", mass_kg=(_g / 1000, _g / 1000), ref="v2"),
+        play_env_cfg=make_soccat_mimic_env_cfg(play=True, variant="v15", mass_kg=(_g / 1000, _g / 1000), ref="v2"),
+        rl_cfg=_dc_replace(SoccatRlCfg, experiment_name="soccat_v15_mimic", run_name="soccat_v15_mimic"),
+        runner_cls=MicroduckOnPolicyRunner,
+    )
+
+# Combined candidate: v2 reference + mirror loss + random whole-body weight 995-1150 g per reset.
+register_mjlab_task(
+    task_id="Mjlab-Velocity-Flat-SoCCat-MimicV2SymHat",
+    env_cfg=make_soccat_mimic_env_cfg(mass_kg=(0.9954, 1.15), ref="v2"),
+    play_env_cfg=make_soccat_mimic_env_cfg(play=True, mass_kg=(0.9954, 1.15), ref="v2"),
+    rl_cfg=SoccatRlCfg,
+    runner_cls=SoccatClockSymRunner,
+)

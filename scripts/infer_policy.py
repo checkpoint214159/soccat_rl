@@ -21,7 +21,7 @@ import onnxruntime as ort
 
 # Robot specs (joint names, default pose, obs/action sizes, scene) per robot: Microduck or SoCCat.
 # Standard library only, so this keeps the script torch/warp-free.
-from mjlab_microduck.robot.specs import MICRODUCK, ROBOT_NAMES, RobotSpec, get_spec, spec_for_onnx
+from mjlab_microduck.robot.specs import MICRODUCK, ROBOT_CHOICES, RobotSpec, get_spec, spec_for_onnx
 
 MICRODUCK_XML = "src/mjlab_microduck/robot/microduck/scene.xml"
 # MICRODUCK_XML = "src/mjlab_microduck/robot/microduck/scene_ramps.xml"
@@ -95,7 +95,7 @@ class BamCommandDelay:
 
 
 def load_mujoco_with_bam(xml_path: str, bam_model, timestep: float, vin_drop_gain, vin_min,
-                         per_joint_motors=BAM_PER_JOINT_MOTORS):
+                         per_joint_motors=BAM_PER_JOINT_MOTORS, edit_spec=None):
     """Load the scene and hand every non-passive actuator to bam.mujoco.MujocoController.
 
     Mirrors bam.mjlab.BamActuator.edit_spec (what warp does at training time):
@@ -112,6 +112,8 @@ def load_mujoco_with_bam(xml_path: str, bam_model, timestep: float, vin_drop_gai
     from mjlab_microduck import bam_servos
 
     spec = mujoco.MjSpec.from_file(xml_path)
+    if edit_spec is not None:  # caller adds scene content (props, cameras) before the BAM rewrite
+        edit_spec(spec)
     targets = []
     for act in spec.actuators:
         tgt = act.target
@@ -434,39 +436,41 @@ class PolicyInference:
         self.n_joints = model.nu
 
         # For robots with passive/interspersed joints (e.g. roller skates), the actuated
-        # joints are not contiguous in qpos/qvel. Compute the correct indices from the
-        # actuator transmission joint IDs so extraction works for any joint ordering.
-        self.joint_qpos_indices = [
-            int(model.jnt_qposadr[model.actuator_trnid[i, 0]]) for i in range(model.nu)
-        ]
-        self.joint_qvel_indices = [
-            int(model.jnt_dofadr[model.actuator_trnid[i, 0]]) for i in range(model.nu)
-        ]
+        # joints are not contiguous in qpos/qvel: joint_qpos/qvel_indices are looked up per joint
+        # name below (in policy order).
 
-        # Default pose per actuator, looked up by joint name in the robot spec.
-        # TODO(issue #8, next step): the policy's action / joint-obs order is the
-        # spec's joint (policy) order, and this script still uses ACTUATOR order
-        # for both. Same order on Microduck; on SoCCat they differ at policy
-        # indices 13/14 (left_shoulder_roll / right_shoulder_pitch), so arm
-        # actions and arm joint obs are swapped until the name mapping is added.
+        # Policy order vs ctrl order (issue #8). mjlab gives the policy its actions and joint obs in MuJoCo
+        # joint order (the body tree, mjlab Entity.find_joints_by_actuator_names); ctrl is in actuator order.
+        # The robot spec's joint lookup table (SoCCat: <model>/joint_map.yaml) says where each policy joint
+        # sits in ctrl; on SoCCat v1.4 they differ at policy indices 13/14. Everything the policy sees or
+        # produces (joint obs, default_pose, actions, last_action) stays in POLICY order and goes through
+        # the table (to_actuator_order) only where targets reach the actuators.
         self.actuator_joint_names = [
             mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, int(model.actuator_trnid[i, 0]))
             for i in range(model.nu)
         ]
         try:
-            self.default_pose = np.array(
-                self.robot.default_pose_for(self.actuator_joint_names), dtype=np.float32)
-        except KeyError as e:
+            self.robot.check_actuators(self.actuator_joint_names)
+            self.policy_joint_names = list(self.robot.joint_names)
+            self.policy_index_of_actuator = np.array(self.robot.policy_index_of_ctrl, dtype=np.int64)
+            self.default_pose = np.array(self.robot.default_pose, dtype=np.float32)
+        except ValueError:
             if not self.is_microduck:
-                raise ValueError(f"The scene's actuators do not match the {self.robot.name} spec: {e}") from None
+                raise
             # A Microduck scene whose actuators are named differently: positional, as before.
+            self.policy_joint_names = list(self.actuator_joint_names)
+            self.policy_index_of_actuator = np.arange(model.nu)
             self.default_pose = DEFAULT_POSE[:self.n_joints]
+        jid = {n: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, n) for n in self.policy_joint_names}
+        self.joint_qpos_indices = [int(model.jnt_qposadr[jid[n]]) for n in self.policy_joint_names]
+        self.joint_qvel_indices = [int(model.jnt_dofadr[jid[n]]) for n in self.policy_joint_names]
         if self.n_joints != self.robot.action_len:
             print(f"WARNING: the scene has {self.n_joints} actuators, the {self.robot.name} spec "
                   f"{self.robot.action_len}")
-        if list(self.actuator_joint_names) != list(self.robot.joint_names):
-            print(f"WARNING: actuator order differs from the {self.robot.name} policy joint order; "
-                  "actions and joint obs are still applied in actuator order (name mapping not done yet)")
+        if self.policy_joint_names != self.actuator_joint_names:
+            moved = [f"{n} (policy {p} -> actuator {a})" for a, (n, p) in
+                     enumerate(zip(self.actuator_joint_names, self.policy_index_of_actuator)) if p != a]
+            print(f"Policy order differs from ctrl order, mapped by the joint table: {', '.join(moved)}")
         print(f"Robot: {self.robot.name}" + (f" {self.robot.model_version}" if self.robot.model_version else ""))
         print(f"Number of actuators: {self.n_joints}")
         print(f"Default pose: {self.default_pose}")
@@ -972,12 +976,17 @@ class PolicyInference:
             target_positions[5:9] += self.head_offset
         self.set_position_targets(target_positions)
 
+    def to_actuator_order(self, policy_vec):
+        """A per-joint vector in policy order -> actuator (ctrl) order."""
+        return np.asarray(policy_vec)[self.policy_index_of_actuator]
+
     def set_position_targets(self, target_positions):
-        """Send joint position targets to the actuators.
+        """Send joint position targets (POLICY order) to the actuators.
 
         BAM: the firmware position loop lives in the controller (ctrl is the
         motor TORQUE it writes on update()). Legacy: MuJoCo position actuators.
         """
+        target_positions = self.to_actuator_order(target_positions)
         if self.bam_ctrl is not None:
             if self.bam_delay is not None:
                 self.bam_delay.command = np.array(target_positions, dtype=float)
@@ -1262,7 +1271,7 @@ class OdomAnchorOverlay:
 
 def main():
     parser = argparse.ArgumentParser(description="Run ONNX policy in MuJoCo")
-    parser.add_argument("--robot", choices=ROBOT_NAMES, default=None,
+    parser.add_argument("--robot", choices=ROBOT_CHOICES, default=None,
                         help="Robot the policies are for. Default: read from the first policy's ONNX "
                              "metadata (`robot`, else its joint names), else microduck. Picks the "
                              "default scene, joint default pose, servo models and command size.")
@@ -1311,8 +1320,9 @@ def main():
     parser.add_argument("--vin-drop-gain", type=float, default=0.1,
                         help="BAM load-dependent voltage sag gain [V/Nm], V = vin - gain*sum|tau|. "
                              f"Training samples per-env in {BAM_VIN_DROP_GAIN_RANGE}. 0 disables.")
-    parser.add_argument("--kp-fw", type=float, default=BAM_KP_FW,
-                        help="BAM firmware P-gain (training uses %(default)s).")
+    parser.add_argument("--kp-fw", type=float, default=None,
+                        help=f"BAM firmware P-gain. Default: the robot spec's (Microduck {BAM_KP_FW:g}; "
+                             "SoCCat v1.5 400, from its model).")
     parser.add_argument("--current-limit", type=float, default=0.0,
                         help="XL330 firmware current limit [A]. With BAM this is the duty-cycle "
                              "limiter of the voltage model (as bam models it); with --no-bam the "
@@ -1403,6 +1413,8 @@ def main():
         # voltage control + load-dependent friction budget), driven on CPU by
         # bam.mujoco.MujocoController. Voltage DR collapses to fixed --vin /
         # --vin-drop-gain (training samples them per env).
+        if args.kp_fw is None:
+            args.kp_fw = robot_spec.kp_fw
         bam_model = load_bam_model(args.kp_fw, args.vin, args.current_limit)
         vin_drop_gain = args.vin_drop_gain if args.vin_drop_gain > 0 else None
         model, data, bam_ctrl, _bam_names = load_mujoco_with_bam(
@@ -1517,7 +1529,7 @@ def main():
         bam_ctrl.reset(data.qpos)   # clears voltage-drop state, q_target = current qpos
         if not args.no_bam_delay:
             policy.bam_delay = BamCommandDelay(BAM_DELAY_MIN_LAG, BAM_DELAY_MAX_LAG)
-            policy.bam_delay.reset(policy.default_pose)
+            policy.bam_delay.reset(policy.to_actuator_order(policy.default_pose))
             print(f"BAM command delay: {BAM_DELAY_MIN_LAG}-{BAM_DELAY_MAX_LAG} physics steps "
                   f"({BAM_DELAY_MIN_LAG * 5}-{BAM_DELAY_MAX_LAG * 5} ms), as in training")
     policy.set_position_targets(policy.default_pose)

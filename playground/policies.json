@@ -1,0 +1,19 @@
+{
+  "default": "v2symhat-s1",
+  "policies": [
+    {"name": "v2symhat-s1", "onnx": "../../eval/soccat-mimic/soccat-v2symhat-s1-at995-2999.onnx",
+     "description": "DeepMimic walker (v2 reference, mirror loss, trained at 995-1150 g). Best overall: fwd up to ~0.25 m/s, back ~0.2, sideways ~0.09, turn ~0.85 rad/s.",
+     "limits": {"vx": [-0.2, 0.3], "vy": [-0.15, 0.15], "wz": [-1.0, 1.0]}},
+    {"name": "v2symhat-s42", "onnx": "../../eval/soccat-mimic/soccat-v2symhat-s42-at995-2999.onnx",
+     "description": "Same recipe as v2symhat-s1, other seed.",
+     "limits": {"vx": [-0.2, 0.3], "vy": [-0.15, 0.15], "wz": [-1.0, 1.0]}},
+    {"name": "mimicv2", "onnx": "../../eval/soccat-mimic/soccat-mimicv2-1499.onnx",
+     "description": "DeepMimic walker, v2 reference, 995 g only, no mirror loss."},
+    {"name": "mimic", "onnx": "../../eval/soccat-mimic/soccat-mimic-1499.onnx",
+     "description": "First DeepMimic walker (v1 reference): weak right side-steps."},
+    {"name": "mimic-plastic", "onnx": "../../eval/soccat-mimic/soccat-plastic-1499.onnx",
+     "description": "DeepMimic walker trained on all-plastic-gear servos."},
+    {"name": "masswarm", "onnx": "../../eval/soccat-masswarm/soccat-warm995-2998.onnx",
+     "description": "Pre-DeepMimic velocity policy (67-D, no gait clock), warm-started from the light robot. Slower (~0.16 m/s)."}
+  ]
+}
