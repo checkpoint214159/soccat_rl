@@ -6,6 +6,12 @@ set (the same fields per entry under ``policies``). This module writes the first
 contract is `docs/policy-manifest.md` over there; the numbers below are what the daemon publishes
 in ``duck_ipc_proto`` and refuses a policy for disagreeing with.
 
+Sizes, joint names and the `robot` block come from the robot's spec
+(:mod:`mjlab_microduck.robot.specs`): Microduck (61 -> 14, the daemon's contract) or SoCCat
+(16 actions, read from its model). A manifest that names no robot is a Microduck one. SoCCat
+manifests also carry `robot.model_version` and a `layout` block (joint names in policy order and
+the observation breakdown); Microduck manifests are unchanged.
+
 Deliberately free of mjlab / torch imports so the tests run on a laptop in milliseconds and the
 CLI can validate an ONNX file without a GPU.
 """
@@ -19,13 +25,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
+from mjlab_microduck.robot.specs import MICRODUCK, RobotSpec, get_spec, spec_for_onnx
+
 SCHEMA_VERSION = 2
 # `duck_ipc_proto`: the daemon refuses a policy whose manifest disagrees with these, and refuses
 # at load a network whose graph does. 61 = 48 proprioception + 13 command; 14 = the servos.
+# Microduck's numbers; other robots' come from their spec.
 MODEL_API = 1
-OBS_LEN = 61
-ACTION_LEN = 14
-ROBOT: dict[str, Any] = {"model": "microduck", "hw_rev": 1, "servos": "xl330", "control_hz": 50}
+OBS_LEN = MICRODUCK.obs_len
+ACTION_LEN = MICRODUCK.action_len
+ROBOT: dict[str, Any] = MICRODUCK.manifest_robot()
 
 # The one `.onnx` a repo carries. The daemon takes the sole `.onnx` in a repo and refuses several.
 POLICY_FILE = "policy.onnx"
@@ -45,6 +54,18 @@ SLOTS: tuple[str, ...] = ("walk", "stand", "sitstand", "ground_pick", "kick_left
 
 class ManifestError(ValueError):
     """A manifest that the daemon would refuse, or that would load and run wrongly."""
+
+
+def resolve_robot(robot: RobotSpec | str | None) -> RobotSpec:
+    """A spec, a robot name, or None (= Microduck, what an unlabelled manifest means)."""
+    if robot is None:
+        return MICRODUCK
+    if isinstance(robot, RobotSpec):
+        return robot
+    try:
+        return get_spec(robot)
+    except KeyError as e:
+        raise ManifestError(str(e.args[0])) from None
 
 
 @dataclass(frozen=True)
@@ -105,13 +126,17 @@ def build_manifest(
     command_help: dict[str, Any] | None = None,
     training: dict[str, Any] | None = None,
     eval: dict[str, Any] | None = None,
+    robot: RobotSpec | str | None = None,
 ) -> dict[str, Any]:
     """A single-policy manifest the daemon loads without surprises.
 
     Only the constant-command family is publishable from here — a skill's network is fed a fixed
     twist. Phase and posture-flag encodings are the official set's own arms and are not something
     a community policy can be.
+
+    ``robot`` is the spec (or name) the policy is for; default Microduck.
     """
+    spec = resolve_robot(robot)
     if kind not in KINDS:
         raise ManifestError(f"kind must be one of {KINDS}, not {kind!r}")
     if not name or "/" in name or name != name.strip():
@@ -159,15 +184,18 @@ def build_manifest(
     manifest: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "model_api": MODEL_API,
-        "obs_len": OBS_LEN,
-        "action_len": ACTION_LEN,
-        "robot": dict(ROBOT),
+        "obs_len": spec.obs_len,
+        "action_len": spec.action_len,
+        "robot": spec.manifest_robot(),
         "name": name,
         "kind": kind,
         "entry_pose": entry_pose,
         "description": description,
         "command": command,
     }
+    if spec is not MICRODUCK:
+        # Microduck's layout is fixed by the daemon; other robots say what their slots mean.
+        manifest["layout"] = spec.manifest_layout()
     if kind == "episodic":
         manifest["duration_s"] = float(duration_s)  # type: ignore[arg-type]
         manifest["chain"] = bool(chain)
@@ -198,15 +226,35 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
                 raise ManifestError("every set entry needs a `file`")
             validate_manifest({k: v for k, v in entry.items() if k != "file"})
         return
-    if (obs := manifest.get("obs_len")) is not None and obs != OBS_LEN:
-        raise ManifestError(f"obs_len {obs}: this robot builds {OBS_LEN}")
-    if (act := manifest.get("action_len")) is not None and act != ACTION_LEN:
-        raise ManifestError(f"action_len {act}: this robot has {ACTION_LEN}")
+    robot = manifest.get("robot") or {}
+    model = robot.get("model")
+    if model is not None and not isinstance(model, str):
+        raise ManifestError(f"robot.model {model!r} is not a robot name")
+    try:
+        spec = resolve_robot(model.lower() if model is not None else None)
+    except ManifestError as e:
+        raise ManifestError(f"robot.model {model!r}: {e}") from None
+    if (obs := manifest.get("obs_len")) is not None and obs != spec.obs_len:
+        raise ManifestError(f"obs_len {obs}: {spec.name} builds {spec.obs_len}")
+    if (act := manifest.get("action_len")) is not None and act != spec.action_len:
+        raise ManifestError(f"action_len {act}: {spec.name} has {spec.action_len}")
     if (api := manifest.get("model_api")) is not None and api > MODEL_API:
         raise ManifestError(f"model_api {api}: this repo targets {MODEL_API}")
-    model = (manifest.get("robot") or {}).get("model")
-    if model is not None and model.lower() != ROBOT["model"]:
-        raise ManifestError(f"robot.model {model!r}: this is a {ROBOT['model']} policy repo")
+    version = robot.get("model_version")
+    if version is not None and spec.model_version is not None and version != spec.model_version:
+        raise ManifestError(
+            f"robot.model_version {version!r}: this repo's {spec.name} model is {spec.model_version!r}"
+        )
+    layout = manifest.get("layout")
+    if layout is not None:
+        joints = layout.get("joints")
+        if joints is not None and list(joints) != list(spec.joint_names):
+            raise ManifestError(
+                f"layout.joints {list(joints)} is not {spec.name}'s policy joint order {list(spec.joint_names)}"
+            )
+        obs_terms = layout.get("obs")
+        if obs_terms is not None and sum(int(t["size"]) for t in obs_terms) != spec.obs_len:
+            raise ManifestError(f"layout.obs adds up to {sum(int(t['size']) for t in obs_terms)}, not {spec.obs_len}")
     kind = manifest.get("kind")
     if kind is not None and kind not in (*KINDS, "scripted"):
         raise ManifestError(f"kind {kind!r} is not one of episodic, perpetual, scripted")
@@ -265,22 +313,39 @@ def inspect_onnx(path: Path) -> OnnxShape:
     )
 
 
-def check_onnx(path: Path) -> OnnxShape:
-    """Refuse a file the daemon would refuse at load: wrong widths, or one that is not 61 -> 14."""
+def robot_for_onnx(path: Path, robot: RobotSpec | str | None = None) -> RobotSpec:
+    """`robot` if given, else what the file's metadata says (`robot`, or its `joint_names`),
+    else Microduck."""
+    if robot is not None:
+        return resolve_robot(robot)
+    try:
+        return spec_for_onnx(path)
+    except KeyError as e:
+        raise ManifestError(f"{path.name}: {e.args[0]}") from None
+
+
+def check_onnx(path: Path, robot: RobotSpec | str | None = None) -> OnnxShape:
+    """Refuse a file the robot would refuse at load: widths that are not the robot's obs -> actions
+    (61 -> 14 on Microduck). ``robot``: see `robot_for_onnx`."""
     if not path.exists():
         raise ManifestError(f"{path}: no such file")
+    spec = robot_for_onnx(path, robot)
     shape = inspect_onnx(path)
-    if shape.obs_len != OBS_LEN:
-        raise ManifestError(
-            f"{path.name}: observation width is {shape.obs_len}, the robot builds {OBS_LEN} "
-            "(a 51-D policy is the legacy 3-value-command family, which the daemon refuses)"
+    if shape.obs_len != spec.obs_len:
+        legacy = (
+            " (a 51-D policy is the legacy 3-value-command family, which the daemon refuses)"
+            if spec is MICRODUCK
+            else ""
         )
-    if shape.action_len != ACTION_LEN:
-        raise ManifestError(f"{path.name}: {shape.action_len} actions, the robot has {ACTION_LEN}")
+        raise ManifestError(
+            f"{path.name}: observation width is {shape.obs_len}, {spec.name} builds {spec.obs_len}{legacy}"
+        )
+    if shape.action_len != spec.action_len:
+        raise ManifestError(f"{path.name}: {shape.action_len} actions, {spec.name} has {spec.action_len}")
     return shape
 
 
-def smoke_run_onnx(path: Path, steps: int = 50, seed: int = 0) -> None:
+def smoke_run_onnx(path: Path, steps: int = 50, seed: int = 0, robot: RobotSpec | str | None = None) -> None:
     """Run the network on plausible inputs and refuse a NaN/inf or a saturated output.
 
     Not a physics rehearsal — `scripts/infer_policy.py` is that — but it catches a broken export
@@ -291,6 +356,10 @@ def smoke_run_onnx(path: Path, steps: int = 50, seed: int = 0) -> None:
     import onnxruntime as ort
 
     shape = inspect_onnx(path)
+    spec = robot_for_onnx(path, robot)
+    # The last-action slots: after ang_vel(3) + gravity(3) + joint_pos(n) + joint_vel(n).
+    actions_start = 6 + 2 * spec.action_len
+    actions_end = actions_start + spec.action_len
     session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
     rng = np.random.default_rng(seed)
     obs = np.zeros((1, shape.obs_len), dtype=np.float32)
@@ -303,7 +372,7 @@ def smoke_run_onnx(path: Path, steps: int = 50, seed: int = 0) -> None:
         # Feed the action back into the last-action slots and jitter the rest, the way an
         # observation evolves on the robot; enough to leave the zero point.
         obs = rng.normal(0.0, 0.05, size=obs.shape).astype(np.float32)
-        obs[0, -ACTION_LEN - 13 : -13] = np.clip(out[0], -1, 1)
+        obs[0, actions_start:actions_end] = np.clip(out[0], -1, 1)
     spread = float(np.std(np.stack(outputs)))
     if spread == 0.0:
         raise ManifestError(f"{path.name}: the network's output never changes; is it a real policy?")
@@ -340,6 +409,7 @@ def render_readme(manifest: dict[str, Any], repo_id: str, base_model: str | None
             raise ManifestError(f"base_model {base_model!r} is the repo being published")
     kind = manifest["kind"]
     name = manifest["name"]
+    spec = resolve_robot((manifest.get("robot") or {}).get("model"))
     description = manifest.get("description", "")
     training = manifest.get("training", {})
     run = install_commands(manifest, repo_id)
@@ -357,10 +427,15 @@ def render_readme(manifest: dict[str, Any], repo_id: str, base_model: str | None
         timing = "Runs until told otherwise" + (
             f" — a gait for the `{slot}` slot." if slot else " — a gait, loaded into a policy slot."
         )
+    if spec is MICRODUCK:
+        robot_line = "the [microduck](https://github.com/pollen-robotics/microduck)"
+    else:
+        version = f" {spec.model_version}" if spec.model_version else ""
+        robot_line = f"{spec.name}{version}"
     lines = [
         "---",
         "tags:",
-        "- microduck",
+        f"- {spec.name}",
         "- robotics",
         "- reinforcement-learning",
         "- onnx",
@@ -375,8 +450,8 @@ def render_readme(manifest: dict[str, Any], repo_id: str, base_model: str | None
         "",
         description,
         "",
-        f"A **{kind}** policy for the [microduck](https://github.com/pollen-robotics/microduck) "
-        f"({OBS_LEN}-D observation, {ACTION_LEN} actions, {ROBOT['control_hz']} Hz). {timing}",
+        f"A **{kind}** policy for {robot_line} "
+        f"({spec.obs_len}-D observation, {spec.action_len} actions, {spec.control_hz} Hz). {timing}",
         "",
         "## Run it on a robot",
         "",

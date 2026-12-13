@@ -1,0 +1,357 @@
+{
+ "model": "SoCCat v1.4 (2026-12-09): Siyu v1.3 merged with v1.1 build fixes",
+ "units": "mm, degrees",
+ "mass_g": 995.4,
+ "joints": [
+  {
+   "id": 1,
+   "name": "left_hip_yaw",
+   "parent": "trunk_base",
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "point_mm": [
+    5.98,
+    15.7,
+    -4.98
+   ],
+   "range_deg": [
+    -28,
+    20
+   ]
+  },
+  {
+   "id": 2,
+   "name": "left_hip_roll",
+   "parent": "left_hip_yaw",
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "point_mm": [
+    22.43,
+    15.7,
+    -17.44
+   ],
+   "range_deg": [
+    -14,
+    22
+   ]
+  },
+  {
+   "id": 3,
+   "name": "left_hip_pitch",
+   "parent": "left_hip_roll",
+   "axis": [
+    0,
+    1,
+    0
+   ],
+   "point_mm": [
+    3.99,
+    42.36,
+    -17.44
+   ],
+   "range_deg": [
+    -96,
+    17
+   ]
+  },
+  {
+   "id": 4,
+   "name": "left_knee",
+   "parent": "left_hip_pitch",
+   "axis": [
+    0,
+    -1,
+    0
+   ],
+   "point_mm": [
+    -31.69,
+    42.36,
+    -39.37
+   ],
+   "range_deg": [
+    -122,
+    43
+   ]
+  },
+  {
+   "id": 5,
+   "name": "left_ankle",
+   "parent": "left_knee",
+   "axis": [
+    0,
+    1,
+    0
+   ],
+   "point_mm": [
+    -31.69,
+    42.33,
+    -81.23
+   ],
+   "range_deg": [
+    -36,
+    92
+   ]
+  },
+  {
+   "id": 6,
+   "name": "right_hip_yaw",
+   "parent": "trunk_base",
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "point_mm": [
+    5.98,
+    -15.7,
+    -4.98
+   ],
+   "range_deg": [
+    -20,
+    28
+   ]
+  },
+  {
+   "id": 7,
+   "name": "right_hip_roll",
+   "parent": "right_hip_yaw",
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "point_mm": [
+    22.43,
+    -15.7,
+    -17.44
+   ],
+   "range_deg": [
+    -22,
+    14
+   ]
+  },
+  {
+   "id": 8,
+   "name": "right_hip_pitch",
+   "parent": "right_hip_roll",
+   "axis": [
+    0,
+    -1,
+    0
+   ],
+   "point_mm": [
+    3.99,
+    -42.36,
+    -17.44
+   ],
+   "range_deg": [
+    -17,
+    96
+   ]
+  },
+  {
+   "id": 9,
+   "name": "right_knee",
+   "parent": "right_hip_pitch",
+   "axis": [
+    0,
+    1,
+    0
+   ],
+   "point_mm": [
+    -31.69,
+    -42.36,
+    -39.37
+   ],
+   "range_deg": [
+    -43,
+    122
+   ]
+  },
+  {
+   "id": 10,
+   "name": "right_ankle",
+   "parent": "right_knee",
+   "axis": [
+    0,
+    -1,
+    0
+   ],
+   "point_mm": [
+    -31.69,
+    -42.33,
+    -81.23
+   ],
+   "range_deg": [
+    -92,
+    36
+   ]
+  },
+  {
+   "id": 11,
+   "name": "neck_yaw",
+   "parent": "trunk_base",
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "point_mm": [
+    -5.47,
+    0.0,
+    90.02
+   ],
+   "range_deg": [
+    -90,
+    90
+   ]
+  },
+  {
+   "id": 12,
+   "name": "head_pitch",
+   "parent": "neck_yaw",
+   "axis": [
+    0,
+    1,
+    0
+   ],
+   "point_mm": [
+    3.84,
+    0.0,
+    119.09
+   ],
+   "range_deg": [
+    -14,
+    10
+   ]
+  },
+  {
+   "id": 13,
+   "name": "left_shoulder_pitch",
+   "parent": "trunk_base",
+   "axis": [
+    0,
+    -1,
+    0
+   ],
+   "point_mm": [
+    8.49,
+    44.19,
+    67.01
+   ],
+   "range_deg": [
+    -140,
+    150
+   ]
+  },
+  {
+   "id": 14,
+   "name": "right_shoulder_pitch",
+   "parent": "trunk_base",
+   "axis": [
+    0,
+    -1,
+    0
+   ],
+   "point_mm": [
+    8.49,
+    -44.19,
+    67.01
+   ],
+   "range_deg": [
+    -140,
+    150
+   ]
+  },
+  {
+   "id": 15,
+   "name": "left_shoulder_roll",
+   "parent": "left_shoulder_pitch",
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "point_mm": [
+    8.49,
+    75.58,
+    54.22
+   ],
+   "range_deg": [
+    0,
+    110
+   ]
+  },
+  {
+   "id": 16,
+   "name": "right_shoulder_roll",
+   "parent": "right_shoulder_pitch",
+   "axis": [
+    -1,
+    0,
+    0
+   ],
+   "point_mm": [
+    8.49,
+    -75.58,
+    54.22
+   ],
+   "range_deg": [
+    0,
+    110
+   ]
+  }
+ ],
+ "keyframes": {
+  "STAND": {
+   "left_hip_pitch": -26.24,
+   "left_knee": -0.28,
+   "left_ankle": 25.95,
+   "shoulder_roll": 10,
+   "trunk_height_mm": 118.9,
+   "trunk_tilt_deg": 0.0,
+   "note": "Microduck HOME (hip roll 0). Needs the policy: under XL330 gains it tips over passively, as Microduck and v1.0 do",
+   "hold_10s_max_tilt_change_deg": 100.19
+  },
+  "CROUCH": {
+   "left_hip_pitch": -25.0,
+   "left_knee": 30.0,
+   "left_ankle": 55.0,
+   "shoulder_roll": 10,
+   "trunk_height_mm": 98.9,
+   "trunk_tilt_deg": 0.9,
+   "note": "Knees bent, trunk 20 mm lower than STAND. Holds 10 s with position control alone if undisturbed",
+   "hold_10s_max_tilt_change_deg": 5.7
+  },
+  "SIT": {
+   "left_hip_pitch": -94.0,
+   "left_knee": -28.0,
+   "left_ankle": 91.0,
+   "shoulder_roll": 10,
+   "trunk_height_mm": 62.3,
+   "trunk_tilt_deg": 27.1,
+   "note": "Cat sit: on the butt, body leaned back about 30 deg, knees up, paws flat in front. Only butt and paws touch the floor. Holds 10 s and survives 0.2 N s pushes forward and back",
+   "hold_10s_max_tilt_change_deg": 0.53
+  },
+  "KNEEL": {
+   "left_hip_pitch": -11.0,
+   "left_knee": -76.0,
+   "left_ankle": 76.0,
+   "shoulder_roll": 10,
+   "trunk_height_mm": 63.1,
+   "trunk_tilt_deg": 20.2,
+   "note": "Kneel: belly-front on the floor, shins folded under, soles up (the old v1.1 SIT). Holds 10 s and shrugs off pushes",
+   "hold_10s_max_tilt_change_deg": 0.0
+  }
+ },
+ "notes": [
+  "Joint ids 1-14 keep v1.0 order and conventions; 15, 16 are shoulder roll (+ = out, 0 = hanging down).",
+  "Right leg: mirror of the left, stand values negated, ranges mirrored."
+ ]
+}

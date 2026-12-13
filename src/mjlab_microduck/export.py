@@ -80,6 +80,22 @@ def _provenance_metadata(task_id: str, checkpoint_path: Path | None) -> dict[str
     return out
 
 
+def _robot_metadata(joint_names) -> dict[str, str]:
+    """`robot` (+ `robot_model_version`) for the ONNX metadata, so publish and infer_policy know
+    which robot the file is for without being told. Identified by the env's joint names; empty if
+    they match no known robot (the readers then fall back to the same joint-name match)."""
+    from mjlab_microduck.robot.specs import spec_from_metadata
+
+    spec = spec_from_metadata({"joint_names": ",".join(joint_names)})
+    if spec is None:
+        print(f"[export] joint names match no robot spec; not tagging a robot: {list(joint_names)}")
+        return {}
+    out = {"robot": spec.name}
+    if spec.model_version:
+        out["robot_model_version"] = spec.model_version
+    return out
+
+
 def _iteration_of(checkpoint_path: Path | None) -> int | None:
     if checkpoint_path is None:
         return None
@@ -285,6 +301,7 @@ def run_export(task_id: str, cfg: ExportConfig) -> ExportResult:
     # for every wandb export, and deployed policies had to be traced by weight matching.
     metadata = get_base_metadata(runner.env.unwrapped, run_path=str(cfg.wandb_run_path or cfg.checkpoint_file))
     metadata.update(_provenance_metadata(task_id, resume_path))
+    metadata.update(_robot_metadata(metadata["joint_names"]))
     attach_metadata_to_onnx(onnx_path, metadata)
 
     print(f"Written {onnx_path}")
