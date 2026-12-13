@@ -372,3 +372,12 @@ for _g in (995, 1069, 1150):
         rl_cfg=SoccatRlCfg,
         runner_cls=MicroduckOnPolicyRunner,
     )
+
+# Mimic v2 reference (side steps to ~0.15 m/s), no mirror loss (Mimic matched MimicSym without it).
+register_mjlab_task(
+    task_id="Mjlab-Velocity-Flat-SoCCat-MimicV2",
+    env_cfg=make_soccat_mimic_env_cfg(ref="v2"),
+    play_env_cfg=make_soccat_mimic_env_cfg(play=True, ref="v2"),
+    rl_cfg=SoccatRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)

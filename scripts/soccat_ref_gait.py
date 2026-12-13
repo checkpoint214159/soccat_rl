@@ -11,7 +11,8 @@ smooth arc lifted by H. The trunk sways A sideways over the stance foot and walk
 STAND (STAND has straight knees, which IK cannot move from). Step size is clamped to what the
 101.5 mm leg reaches, so the reference saturates near 0.21 m/s; tracking rewards ask for the rest.
 
-Usage: uv run scripts/soccat_ref_gait.py [out.npz]   (default: next to the SoCCat MJCF)
+Usage: uv run scripts/soccat_ref_gait.py [out.npz] [--dy-max M]   (default: ref_gait.npz next to the MJCF)
+  v1 (ref_gait.npz): defaults. v2 (ref_gait_v2.npz): --dy-max 0.018 (side steps up to ~0.15 m/s).
 """
 
 import sys
@@ -142,11 +143,16 @@ def main(out: Path):
                         table[i, j, k, n] = q
                 worst = max(worst, err)
         print(f"vx {vx:+.2f} done, worst foot error so far {worst * 1000:.1f} mm, {time.time() - t0:.0f} s", flush=True)
-    np.savez(out, table=table, q_stand=q_stand.astype(np.float32), vx=VX, vy=VY, wz=WZ,
+    np.savez(out, dy_max=DY_MAX, table=table, q_stand=q_stand.astype(np.float32), vx=VX, vy=VY, wz=WZ,
              period=T, swing=SWING, left_swing_start=LEFT_SWING_START, swing_height=H,
              crouch=CROUCH, joints=np.array(LEG_JOINTS))
     print("wrote", out)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]) if len(sys.argv) > 1 else Path(SOCCAT_XML).parent / "ref_gait.npz")
+    args = sys.argv[1:]
+    if "--dy-max" in args:
+        i = args.index("--dy-max")
+        DY_MAX = float(args[i + 1])
+        del args[i:i + 2]
+    main(Path(args[0]) if args else Path(SOCCAT_XML).parent / "ref_gait.npz")

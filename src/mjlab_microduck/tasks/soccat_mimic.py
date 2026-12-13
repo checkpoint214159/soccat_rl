@@ -83,7 +83,9 @@ class _RefGait:
         return st | ~moving.unsqueeze(-1)
 
 
-REF = _RefGait()
+REF = _RefGait()  # v1
+REFS = {"v1": REF, "v2": _RefGait(REF_GAIT_PATH.with_name("ref_gait_v2.npz"))}  # v2: side steps to ~0.15 m/s
+assert all(r.period == REF.period and r.joints == REF.joints for r in REFS.values())
 
 
 # ---------------------------------------------------------------------------------------------
@@ -135,17 +137,17 @@ def _phase(env) -> torch.Tensor:
     return env.command_manager.get_term(CLOCK).phase
 
 
-def mimic_joint_pos(env, std2: float, command_name: str = "twist",
+def mimic_joint_pos(env, std2: float, command_name: str = "twist", ref: str = "v1",
                     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")) -> torch.Tensor:
     asset = env.scene[asset_cfg.name]
     q = asset.data.joint_pos[:, _leg_ids(env, asset)]
-    q_ref = REF.joint_ref(env.command_manager.get_command(command_name), _phase(env))
+    q_ref = REFS[ref].joint_ref(env.command_manager.get_command(command_name), _phase(env))
     return torch.exp(-torch.sum(torch.square(q - q_ref), dim=1) / std2)
 
 
-def mimic_contact(env, sensor_name: str, command_name: str = "twist") -> torch.Tensor:
+def mimic_contact(env, sensor_name: str, command_name: str = "twist", ref: str = "v1") -> torch.Tensor:
     found = env.scene[sensor_name].data.found > 0  # [N, 2] left, right
-    want = REF.stance(env.command_manager.get_command(command_name), _phase(env))
+    want = REFS[ref].stance(env.command_manager.get_command(command_name), _phase(env))
     return (found == want).float().mean(dim=1)
 
 
@@ -157,7 +159,7 @@ MIMIC_CONTACT_WEIGHT = 1.0
 
 
 def make_soccat_mimic_env_cfg(play: bool = False, variant: str = "base",
-                              mass_kg: tuple[float, float] | None = None):
+                              mass_kg: tuple[float, float] | None = None, ref: str = "v1"):
     """mass_kg: whole-body mass drawn per env at each reset from U(lo, hi) (equal = fixed weight),
     replacing the trunk-only mass DR. None = the model's own 995 g with the stock DR."""
     cfg = make_soccat_velocity_env_cfg(play=play, variant=variant)
@@ -180,7 +182,7 @@ def make_soccat_mimic_env_cfg(play: bool = False, variant: str = "base",
         pose.params[k] = {r"neck_yaw|head_pitch": pose.params[k][r"neck_yaw|head_pitch"]}
 
     cfg.rewards["mimic_joint_pos"] = RewardTermCfg(
-        func=mimic_joint_pos, weight=MIMIC_JOINT_WEIGHT, params={"std2": MIMIC_JOINT_STD2})
+        func=mimic_joint_pos, weight=MIMIC_JOINT_WEIGHT, params={"std2": MIMIC_JOINT_STD2, "ref": ref})
     cfg.rewards["mimic_contact"] = RewardTermCfg(
-        func=mimic_contact, weight=MIMIC_CONTACT_WEIGHT, params={"sensor_name": "feet_ground_contact"})
+        func=mimic_contact, weight=MIMIC_CONTACT_WEIGHT, params={"sensor_name": "feet_ground_contact", "ref": ref})
     return cfg
