@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""SoCCat interactive playground (PROTOTYPE, local only).
+
+    uv run playground/run.py                       # browser viewer on http://127.0.0.1:8080, API on :8765
+    uv run playground/run.py --viewer native       # MuJoCo's own window (Ctrl + right-drag pushes bodies)
+    uv run playground/run.py --viewer none         # headless: API only
+
+Then let an LLM drive it through the MCP server (see playground/README.md).
+"""
+
+import argparse
+import os
+import sys
+import threading
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--viewer", choices=["viser", "native", "none"], default="viser")
+    ap.add_argument("--policy", default=None, help="policy name (default: policies.json 'default')")
+    ap.add_argument("--policies", default=str(HERE / "policies.json"))
+    ap.add_argument("--policy-dir", action="append", default=[], help="also offer every *.onnx in this dir")
+    ap.add_argument("--plastic-gears", action="store_true", help="all-plastic XL330 servos")
+    ap.add_argument("--mass-kg", type=float, default=None, help="scale the robot to this weight (e.g. 1.15 = hat)")
+    ap.add_argument("--vin", type=float, default=7.4)
+    ap.add_argument("--port", type=int, default=8080, help="viewer port")
+    ap.add_argument("--api-port", type=int, default=8765)
+    args = ap.parse_args()
+
+    if args.viewer != "native":
+        os.environ.setdefault("MUJOCO_GL", "egl")   # offscreen images for the LLM
+
+    from api import serve
+    from policies import PolicyRegistry
+    from sim import SimCore
+
+    reg = PolicyRegistry(Path(args.policies), [Path(p) for p in args.policy_dir])
+    if not reg.names():
+        sys.exit("no policies found (check playground/policies.json paths or pass --policy-dir)")
+    sim = SimCore(reg, args.policy, plastic_gears=args.plastic_gears, vin=args.vin, mass_kg=args.mass_kg)
+    stop = threading.Event()
+    threading.Thread(target=sim.run, args=(stop,), daemon=True).start()
+    serve(sim, port=args.api_port)
+    print(f"API: http://127.0.0.1:{args.api_port}  (GET /describe, /state, /image; POST /walk_to, ...)")
+    print(f"policies: {', '.join(reg.names())}; running {sim.policy.name}")
+
+    try:
+        if args.viewer == "viser":
+            from ui_viser import ViserUI
+            ui = ViserUI(sim, port=args.port)
+            print(f"viewer: http://127.0.0.1:{args.port}")
+            ui.run(stop)
+        elif args.viewer == "native":
+            from ui_native import run_native
+            run_native(sim, stop)
+        else:
+            stop.wait()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop.set()
+
+
+if __name__ == "__main__":
+    main()
