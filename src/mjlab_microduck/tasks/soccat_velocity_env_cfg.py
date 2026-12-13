@@ -59,11 +59,10 @@ def make_soccat_velocity_env_cfg(play: bool = False, rough: bool = False, varian
     return cfg
 
 
-# Same PPO settings as microduck. Logs to its own experiment folder and W&B project, so prototype
-# runs never mix with the team's `soccat` project.
+# Same PPO settings as microduck. Logs to its own experiment folder and to the team's W&B project `soccat`.
 SoccatRlCfg = replace(
     MicroduckRlCfg,
-    wandb_project="soccat-prototype",
+    wandb_project="soccat",
     experiment_name="soccat_velocity",
     run_name="soccat_velocity",
 )
