@@ -342,3 +342,16 @@ for _suffix, _mk, _rl, _runner in (
         rl_cfg=_rl,
         runner_cls=_runner,
     )
+
+# DeepMimic-style walking (PROTOTYPE): imitation of a kinematic reference gait + gait clock obs (69-D actor).
+from .soccat_mimic import make_soccat_mimic_env_cfg
+
+SoccatClockSymRunner = make_sym_runner(MicroduckOnPolicyRunner, "mjlab_microduck.tasks.soccat_experiments.soccat_clock_symmetry")
+for _suffix, _runner in (("Mimic", MicroduckOnPolicyRunner), ("MimicSym", SoccatClockSymRunner)):
+    register_mjlab_task(
+        task_id=f"Mjlab-Velocity-Flat-SoCCat-{_suffix}",
+        env_cfg=make_soccat_mimic_env_cfg(),
+        play_env_cfg=make_soccat_mimic_env_cfg(play=True),
+        rl_cfg=SoccatRlCfg,
+        runner_cls=_runner,
+    )
