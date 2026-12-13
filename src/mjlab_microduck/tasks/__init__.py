@@ -302,3 +302,22 @@ for _suffix, _variant in (("MetalLegs", "metal_legs"), ("Light", "light"), ("Cro
         rl_cfg=SoccatRlCfg,
         runner_cls=MicroduckOnPolicyRunner,
     )
+
+# Mass curriculum (PROTOTYPE): 737 g -> 1069 g, plus fixed-weight twins for evaluation.
+from .soccat_velocity_env_cfg import make_soccat_mass_curriculum_env_cfg
+
+register_mjlab_task(
+    task_id="Mjlab-Velocity-Flat-SoCCat-MassCurriculum",
+    env_cfg=make_soccat_mass_curriculum_env_cfg(),
+    play_env_cfg=make_soccat_mass_curriculum_env_cfg(play=True),
+    rl_cfg=SoccatRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)
+for _g in (737, 995, 1069):
+    register_mjlab_task(
+        task_id=f"Mjlab-Velocity-Flat-SoCCat-Mass{_g}",
+        env_cfg=make_soccat_mass_curriculum_env_cfg(fixed_mass_kg=_g / 1000),
+        play_env_cfg=make_soccat_mass_curriculum_env_cfg(play=True, fixed_mass_kg=_g / 1000),
+        rl_cfg=SoccatRlCfg,
+        runner_cls=MicroduckOnPolicyRunner,
+    )
