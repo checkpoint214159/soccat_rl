@@ -292,3 +292,13 @@ register_mjlab_task(
     rl_cfg=SoccatRlCfg,
     runner_cls=MicroduckOnPolicyRunner,
 )
+
+# Experiment variants (PROTOTYPE), all with free arms: why the v1.4 policy stands still.
+for _suffix, _variant in (("MetalLegs", "metal_legs"), ("Light", "light"), ("Crouch", "crouch")):
+    register_mjlab_task(
+        task_id=f"Mjlab-Velocity-Flat-SoCCat-{_suffix}",
+        env_cfg=make_soccat_velocity_env_cfg(variant=_variant),
+        play_env_cfg=make_soccat_velocity_env_cfg(play=True, variant=_variant),
+        rl_cfg=SoccatRlCfg,
+        runner_cls=MicroduckOnPolicyRunner,
+    )
