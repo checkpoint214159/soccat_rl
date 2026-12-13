@@ -1,4 +1,4 @@
-"""SoCCat DeepMimic-style walking (PROTOTYPE, local only).
+"""SoCCat DeepMimic-style walking.
 
 The stock velocity task at the real 995 g, plus imitation of a kinematic reference gait
 (scripts/soccat_ref_gait.py -> robot/soccat/ref_gait.npz):

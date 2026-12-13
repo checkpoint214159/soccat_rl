@@ -282,7 +282,7 @@ for _task_id, _make_cfg, _kw, _rl_cfg, _robot_cfg in _BACKLASH_TASKS:
         runner_cls=MicroduckOnPolicyRunner,
     )
 
-# SoCCat v1.4 (PROTOTYPE): the microduck velocity recipe on the SoCCat model.
+# SoCCat v1.4: the microduck velocity recipe on the SoCCat model.
 from .soccat_velocity_env_cfg import SoccatRlCfg, make_soccat_velocity_env_cfg
 
 register_mjlab_task(
@@ -293,7 +293,7 @@ register_mjlab_task(
     runner_cls=MicroduckOnPolicyRunner,
 )
 
-# Experiment variants (PROTOTYPE), all with free arms: why the v1.4 policy stands still.
+# Experiment variants, all with free arms: why the v1.4 policy stands still.
 for _suffix, _variant in (("MetalLegs", "metal_legs"), ("Light", "light"), ("Crouch", "crouch")):
     register_mjlab_task(
         task_id=f"Mjlab-Velocity-Flat-SoCCat-{_suffix}",
@@ -303,7 +303,7 @@ for _suffix, _variant in (("MetalLegs", "metal_legs"), ("Light", "light"), ("Cro
         runner_cls=MicroduckOnPolicyRunner,
     )
 
-# Mass curriculum (PROTOTYPE): 737 g -> 1069 g, plus fixed-weight twins for evaluation.
+# Mass curriculum: 737 g -> 1069 g, plus fixed-weight twins for evaluation.
 from .soccat_velocity_env_cfg import make_soccat_mass_curriculum_env_cfg
 
 register_mjlab_task(
@@ -322,7 +322,7 @@ for _g in (737, 995, 1069):
         runner_cls=MicroduckOnPolicyRunner,
     )
 
-# Exploration experiments (PROTOTYPE): 995 g from scratch, one change each (soccat_experiments.py).
+# Exploration experiments: 995 g from scratch, one change each (soccat_experiments.py).
 from .soccat_experiments import (
     SoccatExploreRlCfg,
     make_soccat_antifreeze_env_cfg,
@@ -343,7 +343,7 @@ for _suffix, _mk, _rl, _runner in (
         runner_cls=_runner,
     )
 
-# DeepMimic-style walking (PROTOTYPE): imitation of a kinematic reference gait + gait clock obs (69-D actor).
+# DeepMimic-style walking: imitation of a kinematic reference gait + gait clock obs (69-D actor).
 from .soccat_mimic import make_soccat_mimic_env_cfg
 
 SoccatClockSymRunner = make_sym_runner(MicroduckOnPolicyRunner, "mjlab_microduck.tasks.soccat_experiments.soccat_clock_symmetry")
@@ -384,7 +384,7 @@ register_mjlab_task(
 
 from dataclasses import replace as _dc_replace
 
-# SoCCat v1.5 (PROTOTYPE): flexible tail, infill masses, 1.2 mm shells, BAM XL330 at P gain 400.
+# SoCCat v1.5: flexible tail, infill masses, 1.2 mm shells, BAM XL330 at P gain 400.
 #   -V15            : the microduck velocity recipe (v1.4 froze with it at 995 g; kept as a baseline).
 #   -V15-MimicV2SymHat: the v1.4 winner (v2 reference gait, mirror loss) with the same +15 % weight margin:
 #                       942 g (the model) to 1085 g per reset.

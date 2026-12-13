@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SoCCat deployment rehearsal on CPU MuJoCo (PROTOTYPE, local only).
+"""SoCCat deployment rehearsal on CPU MuJoCo.
 
 Runs an exported SoCCat ONNX policy the way a robot runtime would: plain MuJoCo (not the warp
 training env), the BAM XL330 actuator with the training command delay (reused from

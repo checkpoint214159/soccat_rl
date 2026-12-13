@@ -1,4 +1,4 @@
-"""SoCCat velocity (walking) environment (PROTOTYPE).
+"""SoCCat velocity (walking) environment.
 
 The microduck velocity recipe (rewards, DR, curricula, observation noise and delays, PPO settings)
 applied to the SoCCat v1.4 model, changing only what the robot forces:
@@ -70,7 +70,7 @@ SoccatRlCfg = replace(
 
 
 # ---------------------------------------------------------------------------------------------
-# Mass curriculum (PROTOTYPE): learn to step at microduck's 737 g, then carry more weight.
+# Mass curriculum: learn to step at microduck's 737 g, then carry more weight.
 # The 995 g model never discovered stepping from scratch; scaled to 737 g it did. Here the robot
 # starts light and a per-env whole-body mass factor (one draw per env per reset, mass and inertia
 # scaled together, CoM unchanged) widens to cover the real 995 g and beyond (a "hat").

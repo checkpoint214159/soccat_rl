@@ -1,4 +1,4 @@
-"""SoCCat v1.5 robot config (PROTOTYPE, local only).
+"""SoCCat v1.5 robot config.
 
 Same contract as soccat_constants.SOCCAT_WALK_ROBOT_CFG (v1.4), so the SoCCat velocity / mimic recipes run
 on it unchanged apart from the robot:

@@ -1,4 +1,4 @@
-"""SoCCat exploration experiments (PROTOTYPE, local only).
+"""SoCCat exploration experiments.
 
 All train the real 995 g v1.4 model from scratch (variant "base", free arms), the setup that froze
 with the stock microduck recipe. Each changes one thing:

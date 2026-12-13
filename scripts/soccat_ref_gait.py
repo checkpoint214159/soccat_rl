@@ -1,4 +1,4 @@
-"""Generate SoCCat's reference walking gait for imitation (DeepMimic-style) training. PROTOTYPE.
+"""Generate SoCCat's reference walking gait for imitation (DeepMimic-style) training.
 
 A kinematic gait, not a dynamic one: foot trajectories in the trunk frame, turned into leg joint
 angles by damped-least-squares IK on the SoCCat v1.4 MJCF. Tabulated over a command grid

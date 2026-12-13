@@ -1,4 +1,4 @@
-"""SoCCat v1.4 robot config (PROTOTYPE).
+"""SoCCat v1.4 robot config.
 
 Mirrors microduck_constants.MICRODUCK_WALK_ROBOT_CFG so the microduck velocity recipe can run on
 SoCCat unchanged apart from the robot:
@@ -62,7 +62,7 @@ SOCCAT_WALK_ROBOT_CFG = EntityCfg(
 
 
 # ---------------------------------------------------------------------------------------------
-# Experiment variants (PROTOTYPE): why does the v1.4 policy stand still instead of walking?
+# Experiment variants: why does the v1.4 policy stand still instead of walking?
 # ---------------------------------------------------------------------------------------------
 import math
 from dataclasses import replace as _replace
