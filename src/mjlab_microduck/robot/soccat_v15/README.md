@@ -44,7 +44,8 @@ Replaces the v1.0 package (903 g, 14 joints).
     passive pitch/yaw spring hinges (`passive_tail{i}_{pitch,yaw}`, stiffness 0.008 N·m/rad, a USB cable's estimated
     bending stiffness), with capsules along the cable and two boxes for the plug.
   - It carries 0.8 % of the weight at STAND. The STAND keyframe has 8 extra zeros for the tail joints (qpos 24–31).
-- Viewing: `python -m mujoco.viewer --mjcf=sim/scene_soccat.xml`, load keyframe STAND. Geom groups: 2 = visual,
+- Viewing: `python -m mujoco.viewer --mjcf=view_soccat.xml`, load keyframe STAND (`view_soccat.xml` = the scene with
+  noslip, so the plain servos hold the pose). Geom groups: 2 = visual,
   3 = collision shapes and point masses (toggle in the Rendering panel or with keys 2 and 3).
 - Infill (2026-12-13): `mass.print` in `robot.yaml` (0.8 mm walls, 15 % infill). The designer's own thigh and
   shoulder-ball weights match this setting.
@@ -59,9 +60,13 @@ Replaces the v1.0 package (903 g, 14 joints).
     hip pitches and knees).
 - Servos (2026-12-13): XML kp 1.1 = XL330-M288-T Position P Gain 400, the factory default (ROBOTIS e-manual:
   address 84, range 0–16383). The manual rates the servo at 3.7–6.0 V, 0.52 N·m stall at 5 V.
-  - The plain MuJoCo position servo has none of the XL330 gearbox's load-dependent friction, so in the plain viewer it
-    still tips over at kp 1.1 (it needs ~1.65). With the BAM XL330 model, which training uses, P gain 400 stands
-    (6.6–8.9° lean after thinning the shells, all-plastic gears).
+  - The plain MuJoCo position servo has none of the XL330 gearbox's load-dependent friction: with only the 0.0048 N·m
+    base friction it sags to ~21 deg at STAND. The servo joints carry frictionloss 0.025 N·m with BAM's stiff friction
+    constraint, and `view_soccat.xml` (scene + noslip, for viewing) stops it creeping: the plain viewer then holds
+    STAND at 6.7 deg, as BAM at P gain 400 does (6.6-8.8 deg). Training is unaffected (BAM sets the same constraint
+    and overwrites frictionloss every step); training and the CPU rehearsal do not use `view_soccat.xml`.
+  - Without noslip, MuJoCo's soft friction constraint creeps under BAM too (CPU, 60 s: 7.0 → 10.4 deg at 7.4 V);
+    training (MuJoCo Warp, no noslip) has the same creep, and the policy balances actively.
   - Gears: stock XL330-M288-T have engineering-plastic gears, so the V15 tasks train all 16 joints as plastic
     `xl330` (microduck's metal-gear servos are a modified part).
 - Servo stiffness: XML kp 0.55 corresponds to XL330 firmware P gain 200 (Microduck's setting). With the BAM XL330 model
