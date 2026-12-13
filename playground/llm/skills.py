@@ -6,8 +6,8 @@ language; deterministic skills (closed-loop walk_to / go_to_object / turn, alrea
 the same intents a robot runtime offers) do the rest. Few output tokens matters: on a 4x Cortex-A55
 every generated token costs real time.
 
-    move F L     walk to the point F m forward and L m left of where you stand (negatives: back / right)
-    turn D       turn in place D degrees (positive = left)
+    move DIR M   walk M metres; DIR = forward | back | left | right
+    turn DIR D   turn in place D degrees; DIR = left | right
     go OBJ       walk up to an object and face it
     push OBJ M   walk up to an object and push it M metres forward
     face OBJ     turn to face an object (OBJ may also be "person")
@@ -29,17 +29,17 @@ MAX_MOVE_M, MAX_PUSH_M, MAX_TURN_DEG = 2.0, 1.0, 720.0
 
 # GBNF for llama.cpp (constrains the output to valid lines; object names are checked after parsing)
 GRAMMAR = r'''
-root   ::= line ("\n" line){0,5}
+root   ::= line ("\n" line){0,7} "\n"?
 line   ::= move | turn | go | push | face | come | say | stop
-move   ::= "move " num " " num
-turn   ::= "turn " num
+move   ::= "move " ("forward" | "back" | "left" | "right") " " num
+turn   ::= "turn " ("left" | "right") " " num
 go     ::= "go " name
 push   ::= "push " name " " num
 face   ::= "face " name
 come   ::= "come"
 say    ::= "say " [^\n]{1,80}
 stop   ::= "stop"
-num    ::= "-"? [0-9]{1,3} ("." [0-9]{1,2})?
+num    ::= [0-9]{1,3} ("." [0-9]{1,2})?
 name   ::= [a-z_]{2,20}
 '''
 
@@ -50,6 +50,17 @@ class Step:
     args: list = field(default_factory=list)
 
     def __str__(self):
+        """Word form, as the model writes it (move forward 0.3 / turn left 90)."""
+        if self.verb == "move":
+            f, l = self.args
+            parts = []
+            if f:
+                parts.append(f"move {'forward' if f > 0 else 'back'} {abs(f):g}")
+            if l:
+                parts.append(f"move {'left' if l > 0 else 'right'} {abs(l):g}")
+            return "\n".join(parts) or "move forward 0"
+        if self.verb == "turn":
+            return f"turn {'left' if self.args[0] >= 0 else 'right'} {abs(self.args[0]):g}"
         return " ".join([self.verb, *[f"{a:g}" if isinstance(a, float) else str(a) for a in self.args]])
 
 
@@ -93,13 +104,27 @@ def parse(text: str, object_ids: list[str]) -> list[Step]:
         if verb in ("go", "face"):
             if not toks:
                 raise ParseError(f"{verb} needs an object: {raw!r}")
-            steps.append(Step(verb, [resolve_object("_".join(toks), object_ids)]))
+            obj = resolve_object("_".join(toks), object_ids)
+            steps.append(Step("come") if (verb == "go" and obj == "person") else Step(verb, [obj]))
             continue
         if verb == "push":
             if len(toks) < 2:
                 raise ParseError(f"push needs an object and a distance: {raw!r}")
             obj = resolve_object("_".join(toks[:-1]), object_ids)
             steps.append(Step("push", [obj, _num(toks[-1], raw, 0.0, MAX_PUSH_M)]))
+            continue
+        dirs = {"forward": (1, 0), "ahead": (1, 0), "back": (-1, 0), "backward": (-1, 0), "left": (0, 1),
+                "right": (0, -1)}
+        if toks and toks[0].lower() in dirs and len(toks) == 2:      # word form: move left 0.2 / turn right 90
+            d = toks[0].lower()
+            v = _num(toks[1], raw, 0, MAX_MOVE_M if verb == "move" else MAX_TURN_DEG)
+            if verb == "move":
+                fx, ly = dirs[d]
+                steps.append(Step("move", [fx * v, ly * v]))
+            elif d in ("left", "right"):
+                steps.append(Step("turn", [v if d == "left" else -v]))
+            else:
+                raise ParseError(f"turn needs left or right: {raw!r}")
             continue
         if len(toks) != n:
             raise ParseError(f"{verb} takes {n} number(s): {raw!r}")
@@ -144,7 +169,7 @@ def _dir_words(fwd: float, left: float) -> str:
 def scene_summary(state: dict) -> str:
     """state: the playground's /state (or the same shape from robot perception)."""
     lines = []
-    objs = state.get("objects", [])
+    objs = sorted(state.get("objects", []), key=lambda o: o["relative_to_robot"]["distance_m"])  # nearest first
     if objs:
         items = [f"{o['id']} {o['relative_to_robot']['distance_m']:.2f} m "
                  f"{_dir_words(o['relative_to_robot']['forward_m'], o['relative_to_robot']['left_m'])}"

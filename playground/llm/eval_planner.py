@@ -43,6 +43,26 @@ def _num_ok(verb, i, got, exp):
     return got == exp
 
 
+def normalise(steps, st):
+    """Rewrite equivalent programs to canonical form: 'go X' right before 'push X' is what push does
+    anyway; 'turn D' with D the bearing of an object / the person is 'face' it."""
+    out = []
+    for i, s in enumerate(steps):
+        if s.verb == "go" and i + 1 < len(steps) and steps[i + 1].verb == "push" and steps[i + 1].args[0] == s.args[0]:
+            continue
+        if s.verb == "turn" and i == 0:
+            targets = [(o["id"], o["relative_to_robot"]) for o in st["objects"]]
+            if "camera" in st:
+                targets.append(("person", st["camera"]["camera_relative_to_robot"]))
+            for name, rel in targets:
+                b = math.degrees(math.atan2(rel["left_m"], rel["forward_m"]))
+                if abs(s.args[0] - b) <= 10 and abs(b) > 25:
+                    s = type(s)("face", [name])
+                    break
+        out.append(s)
+    return out
+
+
 def matches(steps, expected: list[str]) -> bool:
     if len(steps) != len(expected):
         return False
@@ -90,7 +110,8 @@ def main():
         r = be.plan(scene, c["cmd"], ids)
         try:
             steps = parse(r.text, ids)
-            valid, ok, err = True, any(matches(steps, e) for e in c["expect"]), ""
+            norm = normalise(steps, st)
+            valid, ok, err = True, any(matches(steps, e) or matches(norm, e) for e in c["expect"]), ""
         except ParseError as e:
             valid, ok, err, steps = False, False, str(e), []
         n_ok += ok

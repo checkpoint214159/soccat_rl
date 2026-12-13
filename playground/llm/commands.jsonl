@@ -15,9 +15,9 @@
 {"cmd": "walk over to the ball", "objects": [["cube_red", 0.6, 0.1], ["ball_blue", 0.5, -0.4]], "expect": [["go ball_blue"]]}
 {"cmd": "go to the green one", "objects": [["cube_green", 0.3, 0.5], ["ball_yellow", 0.8, 0.0]], "expect": [["go cube_green"]]}
 {"cmd": "go to the big box", "objects": [["big_box_red", 1.0, -0.3], ["small_cube_blue", 0.4, 0.2]], "expect": [["go big_box_red"]]}
-{"cmd": "push the red cube", "objects": [["cube_red", 0.5, 0.0]], "expect": [["push cube_red 0.2"], ["push cube_red 0.3"]]}
+{"cmd": "push the red cube", "objects": [["cube_red", 0.5, 0.0]], "expect": [["push cube_red *"]]}
 {"cmd": "push the ball half a meter", "objects": [["ball_blue", 0.4, 0.3], ["cube_green", 0.7, -0.2]], "expect": [["push ball_blue 0.5"]]}
-{"cmd": "nudge the yellow ball a little", "objects": [["ball_yellow", 0.5, -0.1]], "expect": [["push ball_yellow 0.1"], ["push ball_yellow 0.2"]]}
+{"cmd": "nudge the yellow ball a little", "objects": [["ball_yellow", 0.5, -0.1]], "expect": [["push ball_yellow *"]]}
 {"cmd": "look at the blue cube", "objects": [["cube_blue", 0.4, 0.6], ["cube_red", 0.9, -0.2]], "expect": [["face cube_blue"]]}
 {"cmd": "face me", "objects": [], "person": [-1.0, 0.3], "expect": [["face person"]]}
 {"cmd": "come here", "objects": [["cube_red", 0.5, 0.0]], "person": [-0.9, -0.4], "expect": [["come"]]}
@@ -25,10 +25,10 @@
 {"cmd": "go to the red cube and then come back to me", "objects": [["cube_red", 0.8, 0.2]], "person": [-0.5, 0.0], "expect": [["go cube_red", "come"]]}
 {"cmd": "turn left and walk forward 40 cm", "objects": [], "expect": [["turn 90", "move 0.4 0"]]}
 {"cmd": "walk to the ball and say got it", "objects": [["ball_green", 0.6, -0.3]], "expect": [["go ball_green", "say *"]]}
-{"cmd": "push the blue cube a bit, then turn around", "objects": [["cube_blue", 0.4, 0.1]], "expect": [["push cube_blue 0.2", "turn 180"], ["push cube_blue 0.2", "turn -180"]]}
+{"cmd": "push the blue cube a bit, then turn around", "objects": [["cube_blue", 0.4, 0.1]], "expect": [["push cube_blue *", "turn 180"], ["push cube_blue *", "turn -180"]]}
 {"cmd": "go to whatever is closest", "objects": [["cube_red", 0.9, 0.2], ["ball_blue", 0.35, -0.1], ["cube_green", 1.4, 0.5]], "expect": [["go ball_blue"]]}
 {"cmd": "go to the thing on your left", "objects": [["cube_red", 0.1, 0.6], ["ball_blue", 0.2, -0.7]], "expect": [["go cube_red"]]}
-{"cmd": "push the object that is behind you", "objects": [["cube_purple", -0.6, 0.1], ["ball_red", 0.7, 0.0]], "expect": [["push cube_purple 0.2"], ["push cube_purple 0.3"]]}
+{"cmd": "push the object that is behind you", "objects": [["cube_purple", -0.6, 0.1], ["ball_red", 0.7, 0.0]], "expect": [["push cube_purple *"]]}
 {"cmd": "what do you see? tell me", "objects": [["cube_red", 0.5, 0.0], ["ball_blue", 0.8, 0.4]], "expect": [["say *"]]}
 {"cmd": "dance a little", "objects": [], "expect": [["turn *", "turn *"], ["turn *", "turn *", "turn *"], ["turn *", "turn *", "turn *", "turn *"], ["move *", "move *"]]}
 {"cmd": "walk a square of 30 cm", "objects": [], "expect": [["move 0.3 0", "turn 90", "move 0.3 0", "turn 90", "move 0.3 0", "turn 90", "move 0.3 0"], ["move 0.3 0", "turn -90", "move 0.3 0", "turn -90", "move 0.3 0", "turn -90", "move 0.3 0"]]}

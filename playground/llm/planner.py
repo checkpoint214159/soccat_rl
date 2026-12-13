@@ -17,39 +17,41 @@ from dataclasses import dataclass
 from skills import GRAMMAR
 
 SYSTEM = """You control a small walking cat robot. Reply ONLY with commands, one per line:
-move F L   (walk F m forward, L m left; negative = back/right)
-turn D     (turn D degrees, positive = left, negative = right)
+move DIR M (walk M metres; DIR = forward, back, left or right)
+turn DIR D (turn D degrees; DIR = left or right)
 go OBJ     (walk up to an object)
-push OBJ M (push an object M m forward)
-face OBJ   (turn toward an object or person)
+push OBJ M (walk to an object and push it M m)
+face OBJ   (turn toward an object, or "person")
 come       (walk to the person)
 say TEXT   (speak)
 stop       (stand still)
-Use object names exactly as listed. "a bit" = 0.2 m. "turn around" = turn 180.
+Use object names exactly as listed (nearest first). Only add commands that were asked for.
+"a bit" = 0.2 m or 20 deg. "turn around" = turn left 180. "look at" = face.
 
 Examples:
-Objects: cube_red 0.50 m ahead (+5 deg).
-Command: walk forward half a meter
-move 0.5 0
+Objects: none.
+Command: turn left and step right 10 cm
+turn left 90
+move right 0.1
 
-Objects: ball_blue 0.80 m left (+85 deg).
-Command: go to the ball and say hi
-go ball_blue
-say hi
+Objects: none.
+Command: back up 30 cm then turn right
+move back 0.3
+turn right 90
 
-Objects: cube_red 0.40 m ahead-right (-30 deg); cube_green 0.90 m behind (+175 deg).
-Command: push the green cube a bit
+Objects: ball_blue 0.40 m left (+85 deg); cube_red 0.80 m ahead (+5 deg).
+Command: walk to the red cube
+go cube_red
+
+Objects: cube_green 0.50 m behind (+175 deg); cube_red 0.90 m ahead-right (-30 deg).
+Command: push the green cube a little
 push cube_green 0.2
 
 Objects: cube_red 0.15 m ahead (+2 deg); ball_blue 0.70 m right (-80 deg).
 Previous: go to the red cube -> go cube_red
-Command: push it 30 cm
-push cube_red 0.3
-
-Objects: none.
-Command: turn right and back up 30 cm
-turn -90
-move -0.3 0
+Command: look at the ball, then say hello
+face ball_blue
+say hello
 
 Objects: none.
 Person: 1.2 m behind (-170 deg).
@@ -58,7 +60,7 @@ come"""
 
 
 # Short prompt for fine-tuned planners (train_sft.py trains with exactly this).
-SFT_SYSTEM = ("You control a small walking cat robot. Reply only with commands, one per line: move F L | turn D | "
+SFT_SYSTEM = ("You control a small walking cat robot. Reply only with commands, one per line: move DIR M | turn DIR D | "
               "go OBJ | push OBJ M | face OBJ | come | say TEXT | stop.")
 
 
@@ -79,8 +81,9 @@ class Result:
 def program_regex(object_ids: list[str]) -> str:
     """The skills language as a regex, with object names limited to what is in the scene."""
     names = "|".join(sorted({*object_ids, "person"}, key=len, reverse=True))
-    num = r"-?[0-9]{1,3}(?:\.[0-9]{1,2})?"
-    line = (rf"(?:move {num} {num}|turn {num}|go (?:{names})|push (?:{names}) {num}|face (?:{names})"
+    num = r"[0-9]{1,3}(?:\.[0-9]{1,2})?"
+    line = (rf"(?:move (?:forward|back|left|right) {num}|turn (?:left|right) {num}|go (?:{names})"
+            rf"|push (?:{names}) {num}|face (?:{names})"
             rf"|come|say [^\n]{{1,80}}|stop)")
     return rf"{line}(?:\n{line}){{0,7}}\n?"
 
@@ -174,14 +177,16 @@ class TransformersBackend:
 class LlamaServerBackend:
     """llama.cpp `llama-server` (OpenAI-compatible) with prompt caching and the skills grammar."""
 
-    def __init__(self, url="http://127.0.0.1:8080", max_new_tokens: int = 48, use_grammar=True):
+    def __init__(self, url="http://127.0.0.1:8081", max_new_tokens: int = 48, use_grammar=True, system=None):
         self.url, self.max_new, self.use_grammar = url, max_new_tokens, use_grammar
+        self.system = system or SYSTEM
 
     def plan(self, scene: str, command: str, object_ids: list[str] | None = None,
              previous: str | None = None) -> Result:
-        body = {"messages": [{"role": "system", "content": SYSTEM},
+        body = {"messages": [{"role": "system", "content": self.system},
                              {"role": "user", "content": user_message(scene, command, previous)}],
-                "max_tokens": self.max_new, "temperature": 0, "cache_prompt": True}
+                "max_tokens": self.max_new, "temperature": 0, "cache_prompt": True,
+                "chat_template_kwargs": {"enable_thinking": False}}
         if self.use_grammar:
             names = " | ".join(f'"{n}"' for n in sorted({*(object_ids or []), "person"}))
             body["grammar"] = GRAMMAR.replace('name   ::= [a-z_]{2,20}', f"name   ::= {names}")

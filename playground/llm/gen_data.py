@@ -20,7 +20,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from skills import scene_summary  # noqa: E402
+from skills import parse, scene_summary  # noqa: E402
 
 KINDS = {"cube": ["cube", "block", "box"], "small_cube": ["small cube", "little cube", "small block", "tiny cube"],
          "big_box": ["big box", "large box", "big cube", "large crate"], "ball": ["ball", "sphere"]}
@@ -273,6 +273,8 @@ def main():
                 dropped += 1
                 continue
             s["scene"] = scene_summary(state_of(s["objects"], s["person"]))
+            ids = [o[0] for o in s["objects"]]   # programs in the word form the model writes
+            s["program"] = "\n".join(str(st) for st in parse(s["program"], ids))
             f.write(json.dumps(s) + "\n")
             n += 1
     print(f"wrote {n} examples to {a.out} (dropped {dropped} that matched eval commands)")

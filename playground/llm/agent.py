@@ -46,7 +46,7 @@ def handle(be, ex: PlaygroundExecutor, utterance: str, log=print) -> dict:
         log(f"  could not parse the plan: {e}")
         ex._call("POST", "/say", {"text": "Sorry, I didn't get that."})
         return {"ok": False, "plan": r.text, "error": str(e)}
-    MEMORY["last"] = f"{utterance} -> " + " | ".join(str(x) for x in steps)
+    MEMORY["last"] = f"{utterance} -> " + " | ".join(str(x).replace(chr(10), " | ") for x in steps)
     ok, notes = ex.run(steps, log=log)
     if not ok:
         ex._call("POST", "/say", {"text": "I couldn't finish that."})
