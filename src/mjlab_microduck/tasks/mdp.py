@@ -7705,3 +7705,222 @@ def roulade_lateral_velocity_penalty(
     """Body-frame lateral (y) linear velocity² — keeps the roll straight."""
     asset: Entity = env.scene[asset_cfg.name]
     return torch.nan_to_num(asset.data.root_link_lin_vel_b[:, 1].pow(2), nan=0.0)
+
+
+# ==============================================================================
+# Skill framework (issue #7): reusable reward helpers, robot-independent.
+#
+# Joints are chosen by NAME (exact names or regexes, matched in full), never by
+# index, so the same term works on Microduck (14 joints) and SoCCat (16) and on
+# models with interleaved passive_* joints. docs/adding_a_skill.md shows them in
+# use. Weight signs follow the module convention:
+#   joint_pose_gaussian   [0, 1]  -> positive weight
+#   joint_pose_l1         <= 0    -> positive weight (self-negating)
+#   ProgressReward        rate    -> positive weight (falls back are charged)
+#   ContactGated          sign of the wrapped term
+# ==============================================================================
+
+import inspect as _inspect  # noqa: E402
+import re as _re  # noqa: E402
+
+
+def _named_joint_ids(env: ManagerBasedRlEnv, asset: Entity, names) -> list[int]:
+    """Entity-local ids of the joints matching `names` (a name/regex or a list), in the entity's joint
+    order, passive_* joints excluded. Raises if a pattern matches no joint (a typo would otherwise
+    silently score nothing). Cached per env."""
+    keys = (names,) if isinstance(names, str) else tuple(names)
+    cache = env.__dict__.setdefault("_named_joint_ids_cache", {})
+    ck = (id(asset), keys)
+    if ck not in cache:
+        servo = [i for i, n in enumerate(asset.joint_names) if not n.startswith("passive_")]
+        for k in keys:
+            if not any(_re.fullmatch(k, asset.joint_names[i]) for i in servo):
+                raise KeyError(f"joint pattern {k!r} matches no joint; joints: {[asset.joint_names[i] for i in servo]}")
+        cache[ck] = [i for i in servo if any(_re.fullmatch(k, asset.joint_names[i]) for k in keys)]
+    return cache[ck]
+
+
+def _named_pose(env: ManagerBasedRlEnv, asset: Entity, target: dict | None, joints) -> tuple:
+    """(joint ids, target angles [num_envs, n]) for a named pose: the scored joints are `joints`
+    (default every servo joint); each takes its angle from `target` (first matching pattern) or,
+    if none matches, its current default pose angle. A `target` pattern outside `joints` is an error."""
+    target = dict(target or {})
+    cache = env.__dict__.setdefault("_named_pose_cache", {})
+    ck = (id(asset), tuple(sorted(target.items())), joints if isinstance(joints, (str, type(None))) else tuple(joints))
+    if ck not in cache:
+        ids = _named_joint_ids(env, asset, joints if joints is not None else r"^(?!passive_).*")
+        names = [asset.joint_names[i] for i in ids]
+        for k in target:
+            if not any(_re.fullmatch(k, n) for n in names):
+                raise KeyError(f"target joint {k!r} is not among the scored joints {names}")
+        cols, vals = [], []
+        for col, n in enumerate(names):
+            v = next((float(v) for k, v in target.items() if _re.fullmatch(k, n)), None)
+            if v is not None:
+                cols.append(col)
+                vals.append(v)
+        cache[ck] = (ids, cols, torch.tensor(vals, device=env.device))
+    ids, cols, vals = cache[ck]
+    angles = asset.data.default_joint_pos[:, ids].clone()  # defaults may change per reset: read each call
+    if cols:
+        angles[:, cols] = vals
+    return ids, angles
+
+
+def joint_pose_gaussian(
+    env: ManagerBasedRlEnv,
+    target: dict | None = None,
+    std: float = 0.3,
+    joints=None,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Closeness to a joint pose, in [0, 1] (1 = exactly there): mean over the scored joints of
+    exp(-(error / std)^2). Positive weight.
+
+    target: {joint name or regex: angle (rad)}; scored joints not listed aim for the default pose.
+    joints: which joints to score (name/regex or list); default all servo joints.
+    std: the error you still care about (AGENTS.md); too loose gives no gradient near the target.
+    Pair it with `joint_pose_l1`: the Gaussian is flat far away, the L1 pulls from anywhere.
+    """
+    asset: Entity = env.scene[asset_cfg.name]
+    ids, angles = _named_pose(env, asset, target, joints)
+    err = torch.nan_to_num(asset.data.joint_pos[:, ids] - angles, nan=math.pi)
+    return torch.exp(-((err / std) ** 2)).mean(dim=-1)
+
+
+def joint_pose_l1(
+    env: ManagerBasedRlEnv,
+    target: dict | None = None,
+    joints=None,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Minus the mean absolute joint error to a pose (rad, <= 0). Self-negating: POSITIVE weight.
+    Same `target` / `joints` as `joint_pose_gaussian`."""
+    asset: Entity = env.scene[asset_cfg.name]
+    ids, angles = _named_pose(env, asset, target, joints)
+    err = torch.nan_to_num(asset.data.joint_pos[:, ids] - angles, nan=math.pi)
+    return -err.abs().mean(dim=-1)
+
+
+# -- potentials for ProgressReward: any function env -> [num_envs], higher = closer to the goal ---------
+
+def upright_potential(env: ManagerBasedRlEnv, asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG) -> torch.Tensor:
+    """cos(tilt) of the trunk: 1 upright, 0 on its side, -1 upside down."""
+    q = env.scene[asset_cfg.name].data.root_link_quat_w
+    return torch.nan_to_num(1.0 - 2.0 * (q[:, 1] ** 2 + q[:, 2] ** 2), nan=0.0)
+
+
+def height_potential(
+    env: ManagerBasedRlEnv,
+    ceiling: float | None = None,
+    floor: float | None = None,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Trunk height above the terrain (m), clamped to [floor, ceiling]. For a goal BELOW the start
+    (crouching, sitting) use `lowering_potential`."""
+    asset: Entity = env.scene[asset_cfg.name]
+    z = torch.nan_to_num(asset.data.root_link_pos_w[:, 2] - env.scene.terrain.env_origins[:, 2], nan=0.0)
+    return z if floor is None and ceiling is None else torch.clamp(z, min=floor, max=ceiling)
+
+
+def lowering_potential(
+    env: ManagerBasedRlEnv,
+    target: float,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Minus the trunk height above `target` (m): rises as the trunk comes down to `target`, flat
+    below it, so dropping further (or falling) pays nothing extra."""
+    return -torch.clamp(height_potential(env, asset_cfg=asset_cfg) - target, min=0.0)
+
+
+def joint_pose_potential(
+    env: ManagerBasedRlEnv,
+    target: dict | None = None,
+    joints=None,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Minus the mean absolute joint error to a pose (rad): 0 at the pose. As `joint_pose_l1`."""
+    return joint_pose_l1(env, target=target, joints=joints, asset_cfg=asset_cfg)
+
+
+class ProgressReward:
+    """Pays for PROGRESS on a potential, not for being somewhere: (potential now - potential one
+    step ago) / step_dt. Holding still pays 0 in any state; moving away is charged as much as moving
+    closer pays. Nothing can be farmed by parking in a pose (AGENTS.md: "never gate a positive reward
+    on being in a bad state"), and over an episode it sums to weight x (end potential - start
+    potential), however long it takes. Positive weight.
+
+        RewardTermCfg(func=mdp.ProgressReward, weight=1.0, params={
+            "potential": mdp.upright_potential,        # or height_/lowering_/joint_pose_potential
+            "potential_params": {},                     # keyword args for the potential
+            "max_rate": None,                           # cap on paid progress per second
+        })
+
+    max_rate: caps the PAID rate (potential units per second), not the charged one, so a fast lunge
+    at the goal earns no more than a controlled approach ("no jackpots"); a rush up and back down
+    then nets a loss. None: uncapped (pure potential-based shaping).
+    A freshly reset env pays 0 on its first step (no jump from the previous episode's state).
+    The potential's own SceneEntityCfg params are not resolved by the manager: pass names only.
+    """
+
+    def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv):
+        self._prev = torch.zeros(env.num_envs, device=env.device)
+        self._fresh = torch.ones(env.num_envs, dtype=torch.bool, device=env.device)
+        self._dt = float(env.step_dt)
+
+    def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
+        self._fresh[slice(None) if env_ids is None else env_ids] = True
+
+    def __call__(self, env, potential, potential_params: dict | None = None, max_rate: float | None = None):
+        p = torch.nan_to_num(potential(env, **(potential_params or {})).float(), nan=0.0)
+        self._prev = torch.where(self._fresh, p, self._prev)
+        self._fresh[:] = False
+        rate = (p - self._prev) / self._dt
+        self._prev = p.clone()
+        return rate if max_rate is None else torch.clamp(rate, max=max_rate)
+
+
+class ContactGated:
+    """Another reward term, paid only while contact conditions hold; zero otherwise. Use it to make
+    a reward count only in the situation you mean, e.g. rising only with both feet on the floor, a
+    roll only while the back touches the ground. Takes the wrapped term's weight sign.
+
+        RewardTermCfg(func=mdp.ContactGated, weight=1.0, params={
+            "func": mdp.ProgressReward,                 # a function or a class term
+            "params": {"potential": mdp.height_potential},
+            "require": ["left_foot_contact", "right_foot_contact"],  # ALL must touch
+            "forbid": ["head_contact"],                 # NONE may touch
+        })
+
+    Names are contact sensors in the scene (`cfg.scene.sensors`), reporting the "found" field. The
+    wrapped term runs every step even while gated off (a ProgressReward keeps its last potential, so
+    progress made off-gate is not paid later). A SceneEntityCfg in `params` is resolved here.
+    """
+
+    def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv):
+        p = cfg.params
+        missing = [n for n in (*p.get("require", ()), *p.get("forbid", ())) if n not in env.scene.sensors]
+        if missing:
+            raise KeyError(f"ContactGated: no contact sensor(s) {missing}; sensors: {list(env.scene.sensors)}")
+        self._params = dict(p.get("params") or {})
+        for v in self._params.values():
+            if isinstance(v, SceneEntityCfg):
+                v.resolve(env.scene)
+        func = p["func"]
+        if _inspect.isclass(func):
+            func = func(cfg=RewardTermCfg(func=func, weight=1.0, params=self._params), env=env)
+        self._func = func
+
+    def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
+        if hasattr(self._func, "reset"):
+            self._func.reset(env_ids=env_ids)
+
+    def __call__(self, env, func, params: dict | None = None, require=(), forbid=()):
+        del func, params  # resolved at init
+        value = self._func(env, **self._params)
+        gate = torch.ones_like(value, dtype=torch.bool)
+        for name in require:
+            gate &= _sensor_any_contact(env, name)
+        for name in forbid:
+            gate &= ~_sensor_any_contact(env, name)
+        return torch.where(gate, value, torch.zeros_like(value))
