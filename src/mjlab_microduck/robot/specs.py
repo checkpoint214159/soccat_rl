@@ -31,9 +31,39 @@ from typing import Any, Mapping
 ROBOT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = ROBOT_DIR.parents[2]
 
-# SoCCat's command block size. Placeholder until the SoCCat obs/command layout is agreed
-# (issue #7); every tool reads it from here, so changing it is a one-line edit.
-SOCCAT_COMMAND_DIM = 13
+
+
+@dataclass(frozen=True)
+class CommandBlock:
+    """One named block of the policy's command input (docs/obs_contract.md).
+
+    `mirror_sign` says how each slot changes under a left-right mirror of the robot and its world
+    (+1 stays, -1 flips: sideways and turning quantities). `mirror_perm` swaps slots within the
+    block (local indices, e.g. a left and a right arm target), None = no swap. The mirror loss
+    (tasks/symmetry.py) builds the command part of its table from these.
+    """
+
+    name: str
+    mirror_sign: tuple[float, ...]
+    mirror_perm: tuple[int, ...] | None = None
+
+    @property
+    def size(self) -> int:
+        return len(self.mirror_sign)
+
+
+# twist = [lin_vel_x, lin_vel_y, ang_vel_z]; head_pose = [neck_pitch, head_pitch, head_yaw, head_roll]
+# (Microduck's head joints); body_pose = [x, y, z, roll, pitch, yaw].
+TWIST = CommandBlock("twist", (1.0, -1.0, -1.0))
+HEAD_POSE_4 = CommandBlock("head_pose", (1.0, 1.0, -1.0, -1.0))
+BODY_POSE = CommandBlock("body_pose", (1.0, -1.0, 1.0, -1.0, 1.0, -1.0))
+
+# Microduck: fixed, part of the daemon's 61-D contract.
+MICRODUCK_COMMAND: tuple[CommandBlock, ...] = (TWIST, HEAD_POSE_4, BODY_POSE)
+# SoCCat: PLACEHOLDER, Microduck's blocks as they are, until the team agrees SoCCat's layout
+# (issue #7, docs/obs_contract.md). Every tool reads it from here: changing the layout is this edit.
+SOCCAT_COMMAND: tuple[CommandBlock, ...] = (TWIST, HEAD_POSE_4, BODY_POSE)
+SOCCAT_COMMAND_DIM = sum(b.size for b in SOCCAT_COMMAND)
 
 
 @dataclass(frozen=True)
@@ -56,7 +86,8 @@ class RobotSpec:
     """`robot.model` in the manifest: "microduck" or "soccat"."""
     joints: tuple[JointSpec, ...]
     """Actuated joints in policy order."""
-    command_dim: int
+    command: tuple[CommandBlock, ...]
+    """The command input's blocks, in order (after the proprioception)."""
     model_version: str | None = None
     hw_rev: int | None = None
     servos: str = "xl330"
@@ -82,6 +113,10 @@ class RobotSpec:
         return 3 + 3 + 3 * self.action_len
 
     @property
+    def command_dim(self) -> int:
+        return sum(b.size for b in self.command)
+
+    @property
     def obs_len(self) -> int:
         return self.proprio_len + self.command_dim
 
@@ -95,8 +130,18 @@ class RobotSpec:
             ("joint_pos", n),
             ("joint_vel", n),
             ("actions", n),
-            ("command", self.command_dim),
+            *((b.name, b.size) for b in self.command),
         )
+
+    def obs_slice(self, name: str) -> slice:
+        """Where an `obs_layout` term (a proprioception term or a command block) sits in the actor
+        observation, e.g. `obs[spec.obs_slice("twist")]`."""
+        start = 0
+        for term, width in self.obs_layout:
+            if term == name:
+                return slice(start, start + width)
+            start += width
+        raise KeyError(f"{self.name} observation has no term {name!r}; terms: {[t for t, _ in self.obs_layout]}")
 
     # -- joints ------------------------------------------------------------------------------
     @property
@@ -175,7 +220,7 @@ class RobotSpec:
 MICRODUCK = RobotSpec(
     name="microduck",
     hw_rev=1,
-    command_dim=13,  # twist(3) + head_pose(4) + body_pose(6)
+    command=MICRODUCK_COMMAND,
     metal_gears=True,
     scene_xml=ROBOT_DIR / "microduck" / "scene.xml",
     spawn_height=0.125,
@@ -226,7 +271,8 @@ def load_joint_map(model_dir: Path) -> list[dict[str, Any]]:
     return list(yaml.safe_load(path.read_text(encoding="utf-8"))["joints"])
 
 
-def load_soccat_spec(model_dir: Path = SOCCAT_DIR, command_dim: int = SOCCAT_COMMAND_DIM) -> RobotSpec:
+def load_soccat_spec(model_dir: Path = SOCCAT_DIR,
+                     command: tuple[CommandBlock, ...] = SOCCAT_COMMAND) -> RobotSpec:
     """SoCCat's spec from `robot_soccat.xml` (joints, ranges, actuators), `scene_soccat.xml`
     (STAND keyframe = default pose and spawn height) and `robot.yaml` (model version)."""
     robot = ET.parse(model_dir / "robot_soccat.xml").getroot()
@@ -288,7 +334,7 @@ def load_soccat_spec(model_dir: Path = SOCCAT_DIR, command_dim: int = SOCCAT_COM
     return RobotSpec(
         name="soccat",
         model_version=version,
-        command_dim=command_dim,
+        command=command,
         metal_gears=SOCCAT_METAL_GEARS.get(version or "", False),
         scene_xml=scene_path,
         spawn_height=stand_qpos[2],

@@ -154,8 +154,10 @@ Never launch a long run without one.
    the cfg file; factory `make_..._env_cfg(play: bool, rough: bool)`; register
    in `tasks/__init__.py` (+ the `_BACKLASH_TASKS` table if applicable); own
    `RslRl...RunnerCfg` with a distinct `experiment_name`. Symmetry mirror-loss
-   is available (61D table in `symmetry.py`) — OFF by default, never for
-   asymmetric tasks.
+   is available in `symmetry.py` (Microduck's hand-written 61D table; SoCCat's
+   built from the model's joint axes + the command blocks in `robot/specs.py`).
+   Turn it on with `symmetry_cfg=SymmetryCfg(...)` / `with_symmetry(rl_cfg, func)`
+   — OFF by default, never for asymmetric tasks.
 4. **Write cfg tests** (see `tests/test_*_cfg.py`): joint indices resolve on
    the actual model, reward weights have the intended sign, gates open/closed
    where expected. These run on CPU and lock in the invariants.
