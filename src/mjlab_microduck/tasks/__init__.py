@@ -78,6 +78,10 @@ from .microduck_roulade_env_cfg import (
     make_microduck_roulade_env_cfg,
     MicroduckRouladeRlCfg,
 )
+from .microduck_crouch_env_cfg import (
+    make_microduck_crouch_env_cfg,
+    MicroduckCrouchRlCfg,
+)
 from .backlash import make_backlash_variant
 
 # Standard velocity task
@@ -233,6 +237,15 @@ register_mjlab_task(
     env_cfg=make_microduck_roulade_env_cfg(),
     play_env_cfg=make_microduck_roulade_env_cfg(play=True),
     rl_cfg=MicroduckRouladeRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)
+
+# Crouch — the skill framework's worked example (skill_base.py, docs/adding_a_skill.md).
+register_mjlab_task(
+    task_id="Mjlab-Crouch-Flat-MicroDuck",
+    env_cfg=make_microduck_crouch_env_cfg(),
+    play_env_cfg=make_microduck_crouch_env_cfg(play=True),
+    rl_cfg=MicroduckCrouchRlCfg,
     runner_cls=MicroduckOnPolicyRunner,
 )
 

@@ -165,6 +165,15 @@ def test_contact_gate_require_and_forbid():
     assert call().tolist() == [0.0, 0.0]
 
 
+def test_contact_gate_require_all_needs_every_geom():
+    # One sensor for both feet (Microduck's feet_ground_contact): env 0 both down, env 1 one foot.
+    env = make_env(sensors={"feet": [[1, 1], [1, 0]]})
+    _, any_foot = term(mdp.ContactGated, env, func=mdp.joint_pose_gaussian, params={}, require=["feet"])
+    _, both = term(mdp.ContactGated, env, func=mdp.joint_pose_gaussian, params={}, require_all=["feet"])
+    assert any_foot().tolist() == [1.0, 1.0]
+    assert both().tolist() == [1.0, 0.0]
+
+
 def test_contact_gated_progress_is_not_banked_off_gate():
     env = make_env(num_envs=1, sensors={"feet": [[0]]})
     inst, call = term(mdp.ContactGated, env, func=mdp.ProgressReward,

@@ -7888,18 +7888,22 @@ class ContactGated:
         RewardTermCfg(func=mdp.ContactGated, weight=1.0, params={
             "func": mdp.ProgressReward,                 # a function or a class term
             "params": {"potential": mdp.height_potential},
-            "require": ["left_foot_contact", "right_foot_contact"],  # ALL must touch
-            "forbid": ["head_contact"],                 # NONE may touch
+            "require": ["robot_ground_contact"],        # each: at least one of its geoms touches
+            "require_all": ["feet_ground_contact"],     # each: EVERY one of its geoms touches
+            "forbid": ["head_contact"],                 # each: none of its geoms touches
         })
 
-    Names are contact sensors in the scene (`cfg.scene.sensors`), reporting the "found" field. The
+    Names are contact sensors in the scene (`cfg.scene.sensors`), reporting the "found" field. A
+    sensor matching several geoms (Microduck's feet_ground_contact: left and right sole) counts as
+    touching under `require` if any one does, under `require_all` only if all do. The
     wrapped term runs every step even while gated off (a ProgressReward keeps its last potential, so
     progress made off-gate is not paid later). A SceneEntityCfg in `params` is resolved here.
     """
 
     def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv):
         p = cfg.params
-        missing = [n for n in (*p.get("require", ()), *p.get("forbid", ())) if n not in env.scene.sensors]
+        names = (*p.get("require", ()), *p.get("require_all", ()), *p.get("forbid", ()))
+        missing = [n for n in names if n not in env.scene.sensors]
         if missing:
             raise KeyError(f"ContactGated: no contact sensor(s) {missing}; sensors: {list(env.scene.sensors)}")
         self._params = dict(p.get("params") or {})
@@ -7915,12 +7919,15 @@ class ContactGated:
         if hasattr(self._func, "reset"):
             self._func.reset(env_ids=env_ids)
 
-    def __call__(self, env, func, params: dict | None = None, require=(), forbid=()):
+    def __call__(self, env, func, params: dict | None = None, require=(), require_all=(), forbid=()):
         del func, params  # resolved at init
         value = self._func(env, **self._params)
         gate = torch.ones_like(value, dtype=torch.bool)
         for name in require:
             gate &= _sensor_any_contact(env, name)
+        for name in require_all:
+            found = env.scene.sensors[name].data.found
+            gate &= (found.view(found.shape[0], -1) > 0).all(dim=-1)
         for name in forbid:
             gate &= ~_sensor_any_contact(env, name)
         return torch.where(gate, value, torch.zeros_like(value))
