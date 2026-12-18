@@ -78,6 +78,10 @@ from .microduck_roulade_env_cfg import (
     make_microduck_roulade_env_cfg,
     MicroduckRouladeRlCfg,
 )
+from .microduck_crouch_env_cfg import (
+    make_microduck_crouch_env_cfg,
+    MicroduckCrouchRlCfg,
+)
 from .backlash import make_backlash_variant
 
 # Standard velocity task
@@ -236,6 +240,15 @@ register_mjlab_task(
     runner_cls=MicroduckOnPolicyRunner,
 )
 
+# Crouch — the skill framework's worked example (skill_base.py, docs/adding_a_skill.md).
+register_mjlab_task(
+    task_id="Mjlab-Crouch-Flat-MicroDuck",
+    env_cfg=make_microduck_crouch_env_cfg(),
+    play_env_cfg=make_microduck_crouch_env_cfg(play=True),
+    rl_cfg=MicroduckCrouchRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)
+
 # Backlash variants — ±1° serial gear play per servo + encoder-through-backlash
 # actuator feedback and joint obs (see tasks/backlash.py). Each family keeps its
 # base task's collision model: Velocity → robot_walk_backlash.xml,
@@ -326,34 +339,36 @@ for _g in (737, 995, 1069):
 from .soccat_experiments import (
     SoccatExploreRlCfg,
     make_soccat_antifreeze_env_cfg,
-    make_sym_runner,
 )
+from .symmetry import with_symmetry
 
-SoccatSymRunner = make_sym_runner(MicroduckOnPolicyRunner, "mjlab_microduck.tasks.soccat_experiments.soccat_vel_symmetry")
-for _suffix, _mk, _rl, _runner in (
-    ("Explore", make_soccat_velocity_env_cfg, SoccatExploreRlCfg, MicroduckOnPolicyRunner),
-    ("Sym", make_soccat_velocity_env_cfg, SoccatRlCfg, SoccatSymRunner),
-    ("AntiFreeze", make_soccat_antifreeze_env_cfg, SoccatRlCfg, MicroduckOnPolicyRunner),
+# Mirror loss on (tasks/symmetry.py): the plain SoCCat layout, and with the gait clock (Mimic tasks).
+_SOCCAT_SYM = "mjlab_microduck.tasks.symmetry.soccat_symmetry"
+_SOCCAT_CLOCK_SYM = "mjlab_microduck.tasks.symmetry.soccat_clock_symmetry"
+for _suffix, _mk, _rl in (
+    ("Explore", make_soccat_velocity_env_cfg, SoccatExploreRlCfg),
+    ("Sym", make_soccat_velocity_env_cfg, with_symmetry(SoccatRlCfg, _SOCCAT_SYM)),
+    ("AntiFreeze", make_soccat_antifreeze_env_cfg, SoccatRlCfg),
 ):
     register_mjlab_task(
         task_id=f"Mjlab-Velocity-Flat-SoCCat-{_suffix}",
         env_cfg=_mk(),
         play_env_cfg=_mk(play=True),
         rl_cfg=_rl,
-        runner_cls=_runner,
+        runner_cls=MicroduckOnPolicyRunner,
     )
 
 # DeepMimic-style walking: imitation of a kinematic reference gait + gait clock obs (69-D actor).
 from .soccat_mimic import make_soccat_mimic_env_cfg
 
-SoccatClockSymRunner = make_sym_runner(MicroduckOnPolicyRunner, "mjlab_microduck.tasks.soccat_experiments.soccat_clock_symmetry")
-for _suffix, _runner in (("Mimic", MicroduckOnPolicyRunner), ("MimicSym", SoccatClockSymRunner)):
+SoccatClockSymRlCfg = with_symmetry(SoccatRlCfg, _SOCCAT_CLOCK_SYM)
+for _suffix, _rl in (("Mimic", SoccatRlCfg), ("MimicSym", SoccatClockSymRlCfg)):
     register_mjlab_task(
         task_id=f"Mjlab-Velocity-Flat-SoCCat-{_suffix}",
         env_cfg=make_soccat_mimic_env_cfg(),
         play_env_cfg=make_soccat_mimic_env_cfg(play=True),
-        rl_cfg=SoccatRlCfg,
-        runner_cls=_runner,
+        rl_cfg=_rl,
+        runner_cls=MicroduckOnPolicyRunner,
     )
 
 # Hat: MimicSym with a random whole-body weight 995-1069 g per reset, plus fixed-weight eval twins.
@@ -361,8 +376,8 @@ register_mjlab_task(
     task_id="Mjlab-Velocity-Flat-SoCCat-MimicSymHat",
     env_cfg=make_soccat_mimic_env_cfg(mass_kg=(0.9954, 1.069)),
     play_env_cfg=make_soccat_mimic_env_cfg(play=True, mass_kg=(0.9954, 1.069)),
-    rl_cfg=SoccatRlCfg,
-    runner_cls=SoccatClockSymRunner,
+    rl_cfg=SoccatClockSymRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
 )
 for _g in (995, 1069, 1150):
     register_mjlab_task(
@@ -400,8 +415,8 @@ register_mjlab_task(
     task_id="Mjlab-Velocity-Flat-SoCCat-V15-MimicV2SymHat",
     env_cfg=make_soccat_mimic_env_cfg(variant="v15", mass_kg=(0.9416, 1.085), ref="v2"),
     play_env_cfg=make_soccat_mimic_env_cfg(play=True, variant="v15", mass_kg=(0.9416, 1.085), ref="v2"),
-    rl_cfg=_dc_replace(SoccatRlCfg, experiment_name="soccat_v15_mimic", run_name="soccat_v15_mimic"),
-    runner_cls=SoccatClockSymRunner,
+    rl_cfg=_dc_replace(SoccatClockSymRlCfg, experiment_name="soccat_v15_mimic", run_name="soccat_v15_mimic"),
+    runner_cls=MicroduckOnPolicyRunner,
 )
 for _g in (942, 1015, 1085):
     register_mjlab_task(
@@ -417,6 +432,6 @@ register_mjlab_task(
     task_id="Mjlab-Velocity-Flat-SoCCat-MimicV2SymHat",
     env_cfg=make_soccat_mimic_env_cfg(mass_kg=(0.9954, 1.15), ref="v2"),
     play_env_cfg=make_soccat_mimic_env_cfg(play=True, mass_kg=(0.9954, 1.15), ref="v2"),
-    rl_cfg=SoccatRlCfg,
-    runner_cls=SoccatClockSymRunner,
+    rl_cfg=SoccatClockSymRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
 )
