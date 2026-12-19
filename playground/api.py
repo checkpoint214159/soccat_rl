@@ -18,6 +18,10 @@ from sim import SimCore
 
 
 def _waited(sim: SimCore, info: dict, body: dict) -> dict:
+    if body.get("dont_stop"):           # carry on after a fall
+        with sim.lock:
+            if sim.behavior is not None and sim.behavior.id == info["id"]:
+                sim.behavior.dont_stop = True
     if body.get("wait"):
         info = sim.wait(info["id"], timeout=float(body.get("timeout", 60)))
         st = sim.state()
@@ -72,6 +76,7 @@ ROUTES = {
     "stand_up": lambda s, b: _waited(s, s.stand_up(), b),
     "get_up": lambda s, b: s.get_up(),
     "lay_down": lambda s, b: s.lay_down(b.get("pose", "face_down")),
+    "dont_stop": lambda s, b: {"dont_stop": setattr(s, "dont_stop", bool(b.get("enabled", True))) or s.dont_stop},
     "auto_getup": lambda s, b: {"auto_getup": setattr(s, "auto_getup", bool(b.get("enabled", True))) or s.auto_getup},
     "reset": lambda s, b: s.reset_robot(b.get("x"), b.get("y"), b.get("yaw_deg")),
     "policy": lambda s, b: s.set_policy(b["name"]),

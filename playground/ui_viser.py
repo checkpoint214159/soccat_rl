@@ -176,6 +176,9 @@ class ViserUI:
                                            disabled=not (sim.getup_policy or sim.getup_routines.knots),
                                            hint="trained get-up policy; up to 5 tries")
             self.getup_cb.on_update(lambda _: setattr(sim, "auto_getup", self.getup_cb.value))
+            self.dont_cb = g.add_checkbox("Don't stop: carry on after a fall", initial_value=sim.dont_stop,
+                                          hint="finish any action after getting up; gives up after 5 falls in a minute")
+            self.dont_cb.on_update(lambda _: setattr(sim, "dont_stop", self.dont_cb.value))
             self.lay_dd = g.add_dropdown("Lay it down", ("face_down", "face_up", "left_side", "right_side", "rump_sit"))
             g.add_button("Lay it down and let it get up").on_click(
                 lambda _: self._try(lambda: sim.lay_down(self.lay_dd.value)))

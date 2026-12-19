@@ -28,7 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from planner import SFT_SYSTEM, LlamaServerBackend, TransformersBackend  # noqa: E402
-from skills import ParseError, PlaygroundExecutor, check_plan, parse, scene_summary  # noqa: E402
+from skills import DONT_STOP_RE, ParseError, PlaygroundExecutor, check_plan, parse, scene_summary  # noqa: E402
 
 
 MEMORY: dict = {}   # the previous command and its program, so "it" / "there" / "again" can be resolved
@@ -94,7 +94,7 @@ def handle(be, ex: PlaygroundExecutor, utterance: str, log=print) -> dict:
         ex._call("POST", "/say", {"text": "Sorry, I didn't get that."})
         return {"ok": False, "plan": r.text, "error": str(e)}
     MEMORY["last"] = f"{utterance} -> " + " | ".join(str(x).replace(chr(10), " | ") for x in steps)
-    ok, notes = ex.run(steps, log=log, stops=stops)
+    ok, notes = ex.run(steps, log=log, stops=stops, dont_stop=bool(DONT_STOP_RE.search(utterance)))
     if not ok and "cancelled: " not in notes[-1]:   # told to stop or given something else to do: not a failure
         ex._call("POST", "/say", {"text": "I couldn't finish that."})
     return {"ok": ok, "plan": r.text, "notes": notes, "seconds_planning": r.seconds}

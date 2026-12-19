@@ -70,6 +70,7 @@ OBJECT_KINDS = {
 PROP_FRICTION = 0.35   # cardboard / plastic on a smooth floor (priority 1, so the floor's 1.0 does not win)
 # The walker stands still on a zero-ish command: measured 0.09 m/s -> 0, 0.12 -> 0.14; behaviours never ask for less.
 MIN_SPEED, MIN_TURN = 0.11, 0.3
+FALLS_MAX, FALLS_WINDOW_S = 5, 60.0   # "don't stop" gives up after this many falls in a row
 STOP_RE = re.compile(r"^\W*(?:(?:ok|okay|hey|please|now|no|robot|cat)\W+)*(?:stop|halt|freeze|whoa|enough|that'?s enough)\b", re.I)
 
 
@@ -91,6 +92,10 @@ class Behavior:
         self.id, self.kind, self.params = next(self._ids), kind, params
         self.status, self.message = "running", ""
         self.t0, self.timeout = None, timeout
+        self.dont_stop, self.falls = False, []     # carry on after a fall; times of the falls so far
+
+    def interrupted(self):
+        """The robot fell and this action will go on once it is up again."""
 
     def finish(self, status: str, message: str = ""):
         self.status, self.message = status, message
@@ -147,6 +152,9 @@ class WalkTo(Behavior):
         vy = float(np.clip(1.5 * ly, max(lim["vy"][0], -0.1), min(lim["vy"][1], 0.1)))
         wz = float(np.clip(1.5 * bearing, -0.6, 0.6)) if dist > 0.15 else 0.0
         return np.array([vx, vy, wz], np.float32)
+
+    def interrupted(self):
+        self.arrived = False                                 # the fall may have moved it: walk back first
 
 
 class TurnTo(Behavior):
@@ -421,6 +429,7 @@ class SimCore:
         self.auto_getup = bool(self.getup_policy or self.getup_routines.knots)   # try to get up after a fall (else wait for reset)
         self.getup: dict | None = None
         self.fallen, self.fallen_since = False, None
+        self.dont_stop, self._drive_on = False, None   # carry on with any action after a fall (per action: b.dont_stop)
         self.push_force, self.push_until = np.zeros(3), -1.0
         self.pusher_enabled = False
         self.camera = {"position": [0.8, -0.8, 0.5], "look_at": [0.0, 0.0, 0.1], "up": [0, 0, 1],
@@ -635,13 +644,27 @@ class SimCore:
         if down and not self.fallen:
             self.fallen, self.fallen_since = True, float(d.time)
             self.posture = "stand"
+            drive = self.cmd.copy() if self.cmd_source == "gui" else None
             self.cmd[:] = 0
-            if isinstance(self.behavior, PushObject) and self.behavior.endless and self.auto_getup:
-                self.behavior.interrupted()
-            elif self.behavior is not None:
-                self.behavior.finish("failed", "robot fell")
-                self._end_behavior()
             self.log("robot fell over")
+            b, now = self.behavior, float(d.time)
+            if b is not None:
+                endless = isinstance(b, PushObject) and b.endless
+                b.falls = [t for t in b.falls if now - t < FALLS_WINDOW_S] + [now]
+                if not (b.dont_stop or self.dont_stop or endless) or not self.auto_getup or b.kind in ("sit", "stand_up"):
+                    b.finish("failed", "robot fell")
+                elif len(b.falls) >= FALLS_MAX:
+                    b.finish("failed", f"fell {FALLS_MAX} times within {FALLS_WINDOW_S:.0f} s")
+                if b.status == "running":
+                    b.interrupted()
+                    self.log(f"behaviour #{b.id} {b.kind}: will carry on once up")
+                else:
+                    self._end_behavior()
+            elif drive is not None and self.dont_stop and self.auto_getup:
+                self._drive_on = drive
+        if self.fallen and self.behavior is not None and getattr(self, "_getup_gave_up", False):
+            self.behavior.finish("failed", "robot fell and could not get up")
+            self._end_behavior()
         if self.fallen and self.auto_reset and self.getup is None and d.time - self.fallen_since > 2.0 \
                 and (not self.auto_getup or getattr(self, "_getup_gave_up", False)):
             self.reset_robot()
@@ -790,10 +813,13 @@ class SimCore:
             return {"pose": pose, "auto_getup": self.auto_getup}
 
     def _recovered(self, why: str):
+        b, drive, self._drive_on = self.behavior, self._drive_on, None
+        if b is not None and b.t0 is not None and b.falls:
+            b.t0 += float(self.data.time) - b.falls[-1]      # time on the floor does not count
         self.fallen, self.getup = False, None
         self._getup_attempt, self._getup_gave_up = 0, False
         self.policy.reset()
-        self.cmd[:] = 0
+        self.cmd[:] = 0 if drive is None else drive
         self.log(f"get-up: {why}; walking policy back in control")
 
     def _apply_upper(self, target: np.ndarray, now: float) -> np.ndarray:
@@ -933,6 +959,7 @@ class SimCore:
                 self.behavior.finish("cancelled", "stop")
                 self._end_behavior()
             self.cmd[:] = 0
+            self._drive_on = None
             self.cmd_source = "stop"
         return {"stopped": True}
 

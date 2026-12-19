@@ -77,18 +77,19 @@ def walk(vx: float = 0.0, vy: float = 0.0, wz: float = 0.0, duration: float = 2.
 
 @mcp.tool()
 def walk_to(x: float, y: float, heading_deg: float | None = None, frame: str = "world",
-            speed: float = 0.2, wait: bool = True, timeout: float = 90.0) -> dict:
+            speed: float = 0.2, dont_stop: bool = False, wait: bool = True, timeout: float = 90.0) -> dict:
     """Walk (closed loop) to a floor point, optionally ending at a heading. frame='world' or 'robot'
-    (x forward, y left of where the robot stands now; heading then relative to the current heading)."""
+    (x forward, y left of where the robot stands now; heading then relative to the current heading).
+    dont_stop: if it falls, get up and carry on."""
     return _call("POST", "/walk_to", {"x": x, "y": y, "heading_deg": heading_deg, "frame": frame, "speed": speed,
-                                      "wait": wait, "timeout": timeout})
+                                      "dont_stop": dont_stop, "wait": wait, "timeout": timeout})
 
 
 @mcp.tool()
-def go_to_object(object_id: str, standoff: float = 0.12, wait: bool = True, timeout: float = 90.0) -> dict:
+def go_to_object(object_id: str, standoff: float = 0.12, dont_stop: bool = False, wait: bool = True, timeout: float = 90.0) -> dict:
     """Walk up to a spawned object (stopping `standoff` m short of its surface) and face it. To push an
     object, go to it with a small standoff, then walk forward into it."""
-    return _call("POST", "/go_to_object", {"id": object_id, "standoff": standoff, "wait": wait, "timeout": timeout})
+    return _call("POST", "/go_to_object", {"id": object_id, "standoff": standoff, "dont_stop": dont_stop, "wait": wait, "timeout": timeout})
 
 
 @mcp.tool()
@@ -106,14 +107,14 @@ def stand_up(wait: bool = True) -> dict:
 @mcp.tool()
 def push_object(object_id: str, distance: float = 0.2, direction_deg: float | None = None, frame: str = "robot",
                 to_x: float | None = None, to_y: float | None = None, until_stopped: bool = False,
-                wait: bool = True, timeout: float = 120.0) -> dict:
+                dont_stop: bool = False, wait: bool = True, timeout: float = 120.0) -> dict:
     """Push a spawned object along the floor, closed loop: the robot walks around behind it, lines up and
     keeps it centred while walking. Direction: to_x/to_y = a world point to push it to; else direction_deg
     (frame='robot': relative to the robot's heading, + = left; 'world': absolute); else straight away
     from the robot. until_stopped=True ignores distance and keeps pushing (returns at once) until stop.
     Best with crate, big_crate and cube; 3 cm small cubes slip between the feet."""
     body = {"id": object_id, "distance": distance, "direction_deg": direction_deg, "frame": frame,
-            "until_stopped": until_stopped, "wait": wait, "timeout": timeout}
+            "until_stopped": until_stopped, "dont_stop": dont_stop, "wait": wait, "timeout": timeout}
     if to_x is not None and to_y is not None:
         body["to"] = [to_x, to_y]
     return _call("POST", "/push_object", body, timeout=timeout + 10)
