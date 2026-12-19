@@ -28,6 +28,7 @@ from policies import PolicyRegistry, Signals
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import servos  # noqa: E402
 import infer_policy as ip  # noqa: E402  (BAM actuator + command delay, as in training)
 from mjlab_microduck.robot.specs import get_spec  # noqa: E402
 
@@ -393,7 +394,8 @@ class GetUpRoutines:
 class SimCore:
     def __init__(self, registry: PolicyRegistry, policy: str | None = None, plastic_gears=False,
                  vin=7.4, mass_kg=None, seed=0, robot: str = DEFAULT_ROBOT,
-                 firm_floor: bool = False):
+                 firm_floor: bool = False, servo: str = "xl330", servo_kp: float | None = None):
+        self.servo, self.servo_kp = servo, servo_kp
         self.registry = registry
         self.spec = get_spec(robot)
         # servo gears: the model's training default (v1.4 metal hips/knees, v1.5 all plastic) unless forced
@@ -493,6 +495,13 @@ class SimCore:
                     self.slots[oid] = {"id": oid, "kind": kind, "color": cname, "park": np.array(pos)}
 
         bam_model = ip.load_bam_model(SPEC.kp_fw, vin, ip.BAM_MAX_CURRENT)   # the model's trained P gain
+        if self.servo != "xl330":
+            bam_model = servos.load(self.servo, vin, self.servo_kp, like=bam_model)
+            plastic = True                                  # one motor model on every joint
+            mass_kg = mass_kg or float(base.body_subtreemass[base.body("trunk_base").id]
+                                       + base.nu * (servos.HD1910_KG - servos.XL330_KG))
+        self.servo_kp, self.servo_stall = float(bam_model.actuator.kp), servos.stall(bam_model)
+        self.servo_stiffness = servos.stiffness(bam_model)
         self.model, self.data, self.bam, _ = ip.load_mujoco_with_bam(
             str(SCENE), bam_model, PHYS_DT / self.substeps, VIN_SAG, ip.BAM_VIN_MIN,
             per_joint_motors=() if plastic else ip.BAM_PER_JOINT_MOTORS, edit_spec=edit)
@@ -1231,7 +1240,7 @@ class SimCore:
                           and not getattr(self, "_getup_gave_up", False) else None,
                           "tilt_deg": round(math.degrees(math.acos(np.clip(R[2, 2], -1, 1))), 1),
                           "mass_kg": round(self.robot_mass, 3),
-                          "servos": "all plastic gears" if self.plastic_gears else "metal-gear hips/knees"},
+                          "servos": f"{self.servo}, P {self.servo_kp:g}" if self.servo != "xl330" else "all plastic gears" if self.plastic_gears else "metal-gear hips/knees"},
                 "command": {"vx": round(float(self.cmd[0]), 3), "vy": round(float(self.cmd[1]), 3),
                             "wz": round(float(self.cmd[2]), 3), "source": self.cmd_source},
                 "behaviour": b.info(float(d.time)) if b else None,
