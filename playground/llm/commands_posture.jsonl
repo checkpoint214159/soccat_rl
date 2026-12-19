@@ -1,0 +1,12 @@
+{"cmd": "sit", "objects": [], "expect": [["sit"]]}
+{"cmd": "sit down please", "objects": [], "expect": [["sit"]]}
+{"cmd": "crouch", "objects": [], "expect": [["sit"]]}
+{"cmd": "get up", "objects": [], "expect": [["stand"]]}
+{"cmd": "stand up", "objects": [], "expect": [["stand"]]}
+{"cmd": "sit down, then stand up again", "objects": [], "expect": [["sit", "stand"]]}
+{"cmd": "walk forward 30 cm and sit", "objects": [], "expect": [["move 0.3 0", "sit"]]}
+{"cmd": "stand up and walk forward half a meter", "objects": [], "expect": [["stand", "move 0.5 0"]]}
+{"cmd": "have a seat", "objects": [], "expect": [["sit"]]}
+{"cmd": "stand still", "objects": [], "expect": [["stop"]]}
+{"cmd": "crouch down low", "objects": [], "expect": [["sit"]]}
+{"cmd": "go to the red ball and sit next to it", "objects": [["ball_red", 0.5, 0.1]], "expect": [["go ball_red", "sit"]]}

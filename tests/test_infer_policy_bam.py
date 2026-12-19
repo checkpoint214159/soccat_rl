@@ -83,7 +83,9 @@ def test_actuators_converted_like_warp(bam_sim):
     assert np.allclose(model.dof_solref[dofs], ip.BAM_STIFF_SOLREF_FRICTION)
     assert np.allclose(model.dof_solimp[dofs], ip.BAM_STIFF_SOLIMP_FRICTION)
     assert m.actuator.kp == ip.BAM_KP_FW
-    assert m.actuator.max_current is None  # no extra phase-current limiter
+    # The servo model's own firmware limit, which warp applies (recorded training torques saturate at kt * 1.75 A).
+    from bam.model import load_model
+    assert m.actuator.max_current == load_model(motor_name="xl330", model="m6").actuator.max_current == 1.75
 
 
 def test_metal_gear_joints_get_their_own_servo_model(bam_sim):

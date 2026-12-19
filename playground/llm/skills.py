@@ -9,9 +9,12 @@ every generated token costs real time.
     move DIR M   walk M metres; DIR = forward | back | left | right
     turn DIR D   turn in place D degrees; DIR = left | right
     go OBJ       walk up to an object and face it
+    push OBJ     walk up to an object and keep pushing it until told to stop
     push OBJ M   walk up to an object and push it M metres forward
     face OBJ     turn to face an object (OBJ may also be "person")
     come         walk to the person
+    sit          sit down (a low crouch) and stay down
+    stand        stand up again
     say TEXT     say something short
     stop         stop and stand still
 """
@@ -24,19 +27,21 @@ import re
 import urllib.request
 from dataclasses import dataclass, field
 
-VERBS = {"move": 2, "turn": 1, "go": 1, "push": 2, "face": 1, "come": 0, "say": -1, "stop": 0}
-MAX_MOVE_M, MAX_PUSH_M, MAX_TURN_DEG = 2.0, 1.0, 720.0
+VERBS = {"move": 2, "turn": 1, "go": 1, "push": 2, "face": 1, "come": 0, "say": -1, "stop": 0, "sit": 0, "stand": 0}
+MAX_MOVE_M, MAX_PUSH_M, MAX_TURN_DEG = 2.0, 3.0, 720.0
 
 # GBNF for llama.cpp (constrains the output to valid lines; object names are checked after parsing)
 GRAMMAR = r'''
 root   ::= line ("\n" line){0,7} "\n"?
-line   ::= move | turn | go | push | face | come | say | stop
+line   ::= move | turn | go | push | face | come | sit | stand | say | stop
 move   ::= "move " ("forward" | "back" | "left" | "right") " " num
 turn   ::= "turn " ("left" | "right") " " num
 go     ::= "go " name
-push   ::= "push " name " " num
+push   ::= "push " name (" " num)?
 face   ::= "face " name
 come   ::= "come"
+sit    ::= "sit"
+stand  ::= "stand"
 say    ::= "say " [^\n]{1,80}
 stop   ::= "stop"
 num    ::= [0-9]{1,3} ("." [0-9]{1,2})?
@@ -108,8 +113,13 @@ def parse(text: str, object_ids: list[str]) -> list[Step]:
             steps.append(Step("come") if (verb == "go" and obj == "person") else Step(verb, [obj]))
             continue
         if verb == "push":
+            if not toks:
+                raise ParseError(f"push needs an object: {raw!r}")
+            if not re.match(r"^[0-9.]", toks[-1]):           # no distance: until told to stop
+                steps.append(Step("push", [resolve_object("_".join(toks), object_ids)]))
+                continue
             if len(toks) < 2:
-                raise ParseError(f"push needs an object and a distance: {raw!r}")
+                raise ParseError(f"push needs an object: {raw!r}")
             obj = resolve_object("_".join(toks[:-1]), object_ids)
             steps.append(Step("push", [obj, _num(toks[-1], raw, 0.0, MAX_PUSH_M)]))
             continue
@@ -133,6 +143,27 @@ def parse(text: str, object_ids: list[str]) -> list[Step]:
     if not steps:
         raise ParseError("empty program")
     return steps
+
+
+PUSH_RE = re.compile(r"\b(push\w*|shov\w*|kick\w*|nudg\w*)\b", re.I)
+KEEP_RE = re.compile(r"\b(keep|continue|carry on|until|don'?t stop|non-?stop|forever)\b", re.I)
+
+
+def check_plan(utterance: str, steps: list[Step]) -> list[Step]:
+    """Repair two slips small models make with "push": only walking up to the object, and copying the previous
+    distance when asked to keep pushing."""
+    if not PUSH_RE.search(utterance) or STOP_PUSH_RE.search(utterance):
+        return steps
+    if not any(s.verb == "push" for s in steps):
+        go = [i for i, s in enumerate(steps) if s.verb == "go"]
+        if len(go) == 1:
+            steps = [Step("push", list(s.args)) if i == go[0] else s for i, s in enumerate(steps)]
+    if KEEP_RE.search(utterance) and not re.search(r"\d|\b(half|quarter|a met(er|re))\b", utterance, re.I):
+        steps = [Step("push", s.args[:1]) if s.verb == "push" else s for s in steps]
+    return steps
+
+
+STOP_PUSH_RE = re.compile(r"\b(don'?t|do not|stop|without) (push|shov|kick|nudg)", re.I)
 
 
 def _num(tok: str, raw: str, lo: float, hi: float) -> float:
@@ -219,10 +250,13 @@ class PlaygroundExecutor:
         cam, rob = st["camera"]["position"], st["robot"]["position"]
         return cam[0], cam[1], rob[0], rob[1]
 
-    def run(self, steps: list[Step], log=print) -> tuple[bool, list[str]]:
+    def run(self, steps: list[Step], log=print, stops: int | None = None) -> tuple[bool, list[str]]:
         notes = []
-        for s in steps:
+        for i, s in enumerate(steps):
             v, a = s.verb, s.args
+            if stops is not None and self.state().get("stops", stops) != stops:   # told to stop since the plan was made
+                notes.append(f"{s}: cancelled: stop")
+                return False, notes
             if v == "move":
                 res = self._call("POST", "/walk_to", {"x": a[0], "y": a[1], "frame": "robot", "wait": True})
             elif v == "turn":
@@ -230,11 +264,13 @@ class PlaygroundExecutor:
             elif v == "go":
                 res = self._call("POST", "/go_to_object", {"id": a[0], "wait": True})
             elif v == "push":
-                res = self._call("POST", "/go_to_object", {"id": a[0], "standoff": 0.05, "wait": True})
-                ok, msg = self._ok(res)
-                if ok:   # keep walking through the object's old position: it is shoved about a[1] m
-                    res = self._call("POST", "/walk_to", {"x": a[1] + 0.05, "y": 0.0, "frame": "robot",
-                                                          "speed": 0.15, "wait": True})
+                # closed-loop push straight away from the robot (sim PushObject behaviour)
+                # without a distance it goes on until "stop"; if more steps follow, half a metre
+                if len(a) < 2 and i == len(steps) - 1:
+                    res = self._call("POST", "/push_object", {"id": a[0], "until_stopped": True})
+                else:
+                    res = self._call("POST", "/push_object", {"id": a[0], "distance": a[1] if len(a) > 1 else 0.5,
+                                                              "wait": True, "timeout": 240}, timeout=260)
             elif v == "face":
                 st = self.state()
                 if a[0] == "person":
@@ -250,10 +286,13 @@ class PlaygroundExecutor:
                 res = self._call("POST", "/walk_to", {"x": rx + k * (px - rx), "y": ry + k * (py - ry),
                                                       "heading_deg": math.degrees(math.atan2(py - ry, px - rx)),
                                                       "wait": True})
+            elif v in ("sit", "stand"):
+                res = self._call("POST", "/sit" if v == "sit" else "/stand_up", {"wait": True, "timeout": 20})
             elif v == "say":
                 res = self._call("POST", "/say", {"text": a[0]})
             elif v == "stop":
                 res = self._call("POST", "/stop", {})
+                stops = self.state().get("stops") if stops is not None else None   # this one was planned
             ok, msg = self._ok(res)
             log(f"  {'ok ' if ok else 'FAIL'} {s}{(' -> ' + msg) if msg else ''}")
             notes.append(f"{s}: {'ok' if ok else 'failed'} {msg}".strip())

@@ -24,6 +24,7 @@ import torch.nn.functional as F
 
 from mjlab.envs.mdp import generated_commands
 from mjlab.managers.command_manager import CommandTerm, CommandTermCfg
+from mjlab.managers.curriculum_manager import CurriculumTermCfg
 from mjlab.managers.observation_manager import ObservationTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
@@ -151,15 +152,40 @@ def mimic_contact(env, sensor_name: str, command_name: str = "twist", ref: str =
     return (found == want).float().mean(dim=1)
 
 
+def arm_off_rest(env, free: float, asset_cfg: SceneEntityCfg) -> torch.Tensor:
+    """How far the arm joints are outside +-free rad of their rest pose, summed (rad). L1: same pull at any distance."""
+    d = env.scene[asset_cfg.name].data
+    off = (d.joint_pos - d.default_joint_pos)[:, asset_cfg.joint_ids].abs()
+    return (off - free).clamp(min=0.0).sum(dim=1)
+
+
+def arm_speed(env, free: float, asset_cfg: SceneEntityCfg) -> torch.Tensor:
+    """Arm joint speed above `free` rad/s, summed."""
+    v = env.scene[asset_cfg.name].data.joint_vel[:, asset_cfg.joint_ids].abs()
+    return (v - free).clamp(min=0.0).sum(dim=1)
+
+
+def ramp_weights(env, env_ids, terms: dict[str, float], start: int, steps: int):
+    """Fade reward weights in from 0 between common steps `start` and `start + steps` (live RewardManager cfg)."""
+    del env_ids
+    f = min(max((env.common_step_counter - start) / steps, 0.0), 1.0)
+    for name, w in terms.items():
+        env.reward_manager.get_term_cfg(name).weight = f * w
+    return torch.tensor(f)
+
+
 # ---------------------------------------------------------------------------------------------
 # Env cfg
 # ---------------------------------------------------------------------------------------------
 MIMIC_JOINT_WEIGHT, MIMIC_JOINT_STD2 = 2.0, 0.15
 MIMIC_CONTACT_WEIGHT = 1.0
+ARM_OFF_REST, ARM_SPEED = -0.8, -0.03   # quiet arms: per rad beyond 0.10 rad, per rad/s beyond 0.5 rad/s
+QUIET_FROM = 3000                       # fine-tuned from a 3000-iteration walker: its counter starts here
 
 
 def make_soccat_mimic_env_cfg(play: bool = False, variant: str = "base",
-                              mass_kg: tuple[float, float] | None = None, ref: str = "v1"):
+                              mass_kg: tuple[float, float] | None = None, ref: str = "v1",
+                              quiet_arms: bool = False):
     """mass_kg: whole-body mass drawn per env at each reset from U(lo, hi) (equal = fixed weight),
     replacing the trunk-only mass DR. None = the model's own mass with the stock DR."""
     cfg = make_soccat_velocity_env_cfg(play=play, variant=variant)
@@ -187,4 +213,13 @@ def make_soccat_mimic_env_cfg(play: bool = False, variant: str = "base",
         func=mimic_joint_pos, weight=MIMIC_JOINT_WEIGHT, params={"std2": MIMIC_JOINT_STD2, "ref": ref})
     cfg.rewards["mimic_contact"] = RewardTermCfg(
         func=mimic_contact, weight=MIMIC_CONTACT_WEIGHT, params={"sensor_name": "feet_ground_contact", "ref": ref})
+    if quiet_arms:   # the free-arm walkers swing the arms ~50 deg per step and hold them 45-80 deg off rest
+        arms = {"asset_cfg": SceneEntityCfg("robot", joint_names=(r".*shoulder.*",))}
+        cfg.rewards["arm_off_rest"] = RewardTermCfg(func=arm_off_rest, weight=ARM_OFF_REST, params={"free": 0.10, **arms})
+        cfg.rewards["arm_speed"] = RewardTermCfg(
+            func=arm_speed, weight=ARM_SPEED, params={"free": 0.5, **{"asset_cfg": SceneEntityCfg("robot", joint_names=(r".*shoulder.*",))}})
+        if not play:
+            cfg.curriculum["quiet_arms"] = CurriculumTermCfg(func=ramp_weights, params={
+                "terms": {"arm_off_rest": ARM_OFF_REST, "arm_speed": ARM_SPEED},
+                "start": QUIET_FROM * 24, "steps": 300 * 24})
     return cfg

@@ -14,6 +14,7 @@ import collections
 import itertools
 import math
 import queue
+import re
 import sys
 import threading
 import time
@@ -22,6 +23,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
+from perception import ObjectMemory, detect
 from policies import PolicyRegistry, Signals
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,13 +31,27 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import infer_policy as ip  # noqa: E402  (BAM actuator + command delay, as in training)
 from mjlab_microduck.robot.specs import get_spec  # noqa: E402
 
-SPEC = get_spec("soccat")   # v1.4: the policies here, and its joint lookup table (joint_map.yaml)
-SCENE = SPEC.scene_xml
+DEFAULT_ROBOT = "soccat@v1.5"   # --robot soccat@v1.4 for the older model and its policies
 PHYS_DT, DECIMATION = 0.005, 4
 CONTROL_DT = PHYS_DT * DECIMATION
-N_ROBOT_Q, N_ROBOT_V = 23, 22          # free joint + 16 joints; props come after the robot
+VIN_SAG = 0.1   # V per Nm of summed joint torque: mid-range of the training battery sag (0-0.2)
 PUSHER_RADIUS = 0.03
 PUSHER_PARK = np.array([0.0, 0.0, -1.0])  # below the floor = disabled
+UPPER_JOINTS = ("neck_yaw", "head_pitch", "left_shoulder_pitch", "left_shoulder_roll",
+                "right_shoulder_pitch", "right_shoulder_roll")
+# Arms held out in front while pushing something at least 10 cm tall: with the arms down the robot pushes a crate with
+# its belly and feet, at ~1/4 of the speed (big_crate 1 m in 40 s; arms out 4.7 m in 30 s).
+PUSH_ARMS = {"left_shoulder_pitch": 0.8, "right_shoulder_pitch": 0.8, "left_shoulder_roll": 0.0, "right_shoulder_roll": 0.0}
+GETUP_DIR = Path(__file__).resolve().parent / "getup"   # best-<start>.npz from scripts/soccat_getup_search.py
+GETUP_KNOT_S, GETUP_SETTLE_S, GETUP_RAMP_S, GETUP_HOLD_S = 0.4, 0.5, 0.5, 1.5   # the search's timing
+GETUP_ATTEMPTS = 3
+GETUP_POLICY, GETUP_POLICY_S, GETUP_POLICY_ATTEMPTS = "v15-getup", 6.0, 5   # trained get-up policy, seconds per try
+FIRM_SOLREF_S, FIRM_SUBSTEPS = 0.006, 2   # as Mjlab-Rise-Flat-SoCCat-V15-Firm (the default 20 ms contacts are foam-like)
+# lay_down(): trunk (roll, pitch), height (m), legs, bend of the tail joints that keeps the cable above the floor
+RUMP_LEGS = (0.0, 0.0, -1.5051, -0.0049, 0.8021, 0.0, 0.0, 1.5051, 0.0049, -0.8021)
+LAY_DOWN = {"face_down": ((0.0, math.pi / 2), 0.10, None, 0.2), "face_up": ((0.0, -math.pi / 2), 0.10, None, -0.6),
+            "left_side": ((-math.pi / 2, 0.0), 0.10, None, 0.2), "right_side": ((math.pi / 2, 0.0), 0.10, None, 0.2),
+            "rump_sit": ((0.0, -0.40), 0.0653, RUMP_LEGS, 0.8)}
 EYE_FWD, EYE_UP = 0.055, 0.01             # head camera offset from the head_pitch body (m, world frame at STAND)
 
 COLORS = [("red", (0.9, 0.2, 0.2)), ("blue", (0.2, 0.4, 0.95)), ("green", (0.2, 0.8, 0.3)),
@@ -45,8 +61,15 @@ OBJECT_KINDS = {
     "cube":       {"type": "box",    "half": 0.025, "mass": 0.04,  "count": 6, "note": "5 cm cube, 40 g"},
     "small_cube": {"type": "box",    "half": 0.015, "mass": 0.012, "count": 6, "note": "3 cm cube, 12 g"},
     "big_box":    {"type": "box",    "half": 0.05,  "mass": 0.15,  "count": 3, "note": "10 cm box, 150 g"},
+    "crate":      {"type": "box",    "half": 0.08,  "mass": 0.15,  "count": 4, "note": "16 cm light crate, 150 g"},
+    "big_crate":  {"type": "box",    "half": 0.10,  "mass": 0.25,  "count": 3, "note": "20 cm crate, 250 g"},
     "ball":       {"type": "sphere", "half": 0.03,  "mass": 0.03,  "count": 6, "note": "6 cm ball, 30 g"},
+    "big_ball":   {"type": "sphere", "half": 0.07,  "mass": 0.06,  "count": 3, "note": "14 cm ball, 60 g"},
 }
+PROP_FRICTION = 0.35   # cardboard / plastic on a smooth floor (priority 1, so the floor's 1.0 does not win)
+# The walker stands still on a zero-ish command: measured 0.09 m/s -> 0, 0.12 -> 0.14; behaviours never ask for less.
+MIN_SPEED, MIN_TURN = 0.11, 0.3
+STOP_RE = re.compile(r"^\W*(?:(?:ok|okay|hey|please|now|no|robot|cat)\W+)*(?:stop|halt|freeze|whoa|enough|that'?s enough)\b", re.I)
 
 
 def wrap(a: float) -> float:
@@ -119,11 +142,8 @@ class WalkTo(Behavior):
             return np.array([0, 0, np.clip(2.0 * e, -0.8, 0.8)], np.float32)
         if abs(bearing) > 0.6 and dist > 0.15:               # face the target first
             return np.array([0, 0, np.clip(2.0 * bearing, -0.8, 0.8)], np.float32)
-        vx = float(np.clip(1.5 * fx, max(lim["vx"][0], -0.15), min(lim["vx"][1], self.speed)))
+        vx = float(np.clip(1.5 * fx, max(lim["vx"][0], -0.1), min(lim["vx"][1], self.speed)))
         vy = float(np.clip(1.5 * ly, max(lim["vy"][0], -0.1), min(lim["vy"][1], 0.1)))
-        n = math.hypot(vx, vy)
-        if 0 < n < 0.06:                                    # the gait stands still below ~0.03 m/s
-            vx, vy = vx * 0.06 / n, vy * 0.06 / n
         wz = float(np.clip(1.5 * bearing, -0.6, 0.6)) if dist > 0.15 else 0.0
         return np.array([vx, vy, wz], np.float32)
 
@@ -141,15 +161,247 @@ class TurnTo(Behavior):
         return np.array([0, 0, np.clip(2.0 * e, -0.8, 0.8)], np.float32)
 
 
+class Posture(Behavior):
+    """sit: stop walking, then the crouch-sit policy lowers the robot and holds it. stand_up: the reverse."""
+
+    def __init__(self, sit: bool):
+        super().__init__("sit" if sit else "stand_up", {}, timeout=8.0)
+        self.t_sit = None
+
+    def command(self, sim):
+        now = float(sim.data.time)
+        if self.kind == "sit":
+            if self.t_sit is None and (sim.posture == "sit" or now - self.t0 > 0.6):   # come to a halt first
+                sim.set_posture("sit")
+                self.t_sit = now
+            elif self.t_sit is not None and now - self.t_sit > 1.5 and sim.data.xpos[sim.trunk][2] < 0.1:
+                self.finish("done", "sitting (crouched)")
+        elif sim.posture == "sit":
+            sim.set_posture("standing_up")
+        elif sim.posture == "stand":
+            self.finish("done", "standing")
+        return np.zeros(3, np.float32)
+
+
+class PushObject(Behavior):
+    """Push a spawned object `distance` m along a fixed world direction, closed loop.
+
+    approach: walk to a point behind the object (on the far side from the push direction), going around it
+    when the robot starts on the wrong side, and face the push direction. push: walk forward at `speed`
+    while steering so the object stays centred in front and its path stays on the line it started on.
+    If the object slips off to a side or gets away, approach again (up to `retries` times in a row without
+    moving it). distance = None: keep pushing until stopped; a fall only interrupts it (get up, line up, go on)."""
+
+    CONTACT = 0.085   # trunk centre to the front of the shell / feet (m) when the object touches
+
+    def __init__(self, sim: "SimCore", oid: str, distance: float | None, direction: float, speed=0.2,
+                 retries=6):
+        self.oid = oid
+        kind = (sim.memory.objects[oid]["kind"] if sim.perception_mode == "eye" and oid in sim.memory.objects
+                else sim._slot(oid)["kind"])
+        self.half = OBJECT_KINDS[kind]["half"]
+        o = sim.object_xy(oid)
+        self.endless = distance is None
+        super().__init__("push_object", {"object": oid, "distance_m": "until stopped" if self.endless else round(distance, 3),
+                                         "direction_deg": round(math.degrees(direction), 1)},
+                         timeout=math.inf if self.endless else 45.0 + 60.0 * distance)
+        self.last_o, self.t_start = o, float(sim.data.time)
+        self.p0, self.dist, self.dir = o, math.inf if self.endless else float(distance), float(direction)
+        self.best, self.t_push, self.sight = 0.0, 0.0, None   # furthest progress; push start; (time, xy) of a partial view
+        self.d = np.array([math.cos(direction), math.sin(direction)])
+        self.n = np.array([-self.d[1], self.d[0]])
+        self.speed, self.retries, self.tries = speed, retries, 0
+        self.phase, self.waypoint = "approach", None
+        self.checks, self.t_verify, self.t_approach = 0, 0.0, None
+
+    def _obj(self, sim):
+        try:
+            self.last_o = sim.object_xy(self.oid)
+        except KeyError:      # eye mode: forgotten or relabelled meanwhile; go by where it was, then look again
+            if sim.perception_mode != "eye":
+                raise
+        return self.last_o
+
+    def _mem(self, sim):
+        """Eye mode: the remembered object. Its label can change with the view (crate / big_crate), its colour not."""
+        o = sim.memory.objects.get(self.oid)
+        if o is None:
+            same = [v for v in sim.memory.objects.values() if v["color"] == self.oid.rsplit("_", 1)[-1]
+                    and v["last_seen_s"] >= self.t_start]
+            o = max(same, key=lambda v: v["last_seen_s"]) if same else None
+            if o is not None:
+                self.oid = o["id"]
+        return o
+
+    def interrupted(self):
+        """The robot fell: start over from lining up once it is back on its feet."""
+        self.phase, self.waypoint, self.t_approach = "approach", None, None
+
+    def _goto(self, sim, tx, ty, heading):
+        x, y, yaw = sim.robot_xy_yaw()
+        dx, dy = tx - x, ty - y
+        c, s = math.cos(yaw), math.sin(yaw)
+        fx, ly = c * dx + s * dy, -s * dx + c * dy
+        dist, bearing = math.hypot(fx, ly), math.atan2(ly, fx)
+        if dist < 0.03:
+            return None, dist
+        if abs(bearing) > 0.6 and dist > 0.12:
+            return np.array([0, 0, np.clip(2.0 * bearing, -0.8, 0.8)], np.float32), dist
+        vx, vy = float(np.clip(1.5 * fx, -0.1, 0.18)), float(np.clip(1.5 * ly, -0.1, 0.1))
+        wz = float(np.clip(1.5 * bearing, -0.6, 0.6)) if dist > 0.12 else float(np.clip(1.5 * wrap(heading - yaw), -0.6, 0.6))
+        return np.array([vx, vy, wz], np.float32), dist
+
+    def command(self, sim):
+        if self.phase == "verify":   # eye mode: back off until the object is in view again, then re-measure
+            mem = self._mem(sim)
+            if float(sim.data.time) - self.t_verify < 0.6 or mem is None or mem["last_seen_s"] < self.t_verify + 0.5:
+                if float(sim.data.time) - self.t_verify > 20.0:
+                    self.finish("failed", "lost sight of it and could not find it again")
+                    return np.zeros(3, np.float32)
+                if float(sim.data.time) - self.t_verify > 4.0:   # not behind the blind spot: look all around
+                    return np.array([0, 0, 0.5], np.float32)
+                return np.array([-0.1, 0, 0], np.float32)
+            self.phase = "approach"
+        if sim.perception_mode == "eye":
+            self._mem(sim)                  # follow a changed label
+        o = self._obj(sim)
+        progress = float((o - self.p0) @ self.d)
+        if progress >= self.dist - (0.05 if self.checks else 0.0):   # once checked by eye, 5 cm short is done
+            mem = self._mem(sim) if sim.perception_mode == "eye" else None
+            if mem is not None and float(sim.data.time) - mem["last_seen_s"] > 0.3 and self.checks < 2:
+                self.checks += 1          # the estimate is dead reckoning: look again before declaring done
+                self.phase, self.t_verify = "verify", float(sim.data.time)
+                return np.zeros(3, np.float32)
+            self.finish("done", f"pushed {progress:.2f} m (object {float((o - self.p0) @ self.n) * 100:+.0f} cm off the line)"
+                        + (" by the eye's estimate" if mem is not None else ""))
+            return np.zeros(3, np.float32)
+        if progress > self.best + 0.05:     # it is moving: earlier slips do not count against it
+            self.best, self.tries = progress, 0
+        x, y, yaw = sim.robot_xy_yaw()
+        r = np.array([x, y])
+        back = self.half + self.CONTACT + 0.05
+        # aim the push so the object drifts back onto its line: shift the approach point sideways
+        off_line = float((o - self.p0) @ self.n)
+        push_dir = self.dir - float(np.clip(2.0 * off_line, -0.35, 0.35))
+        dvec = np.array([math.cos(push_dir), math.sin(push_dir)])
+        if self.phase == "approach":
+            if self.t_approach is None:
+                self.t_approach = float(sim.data.time)
+            elif float(sim.data.time) - self.t_approach > 15.0:   # cannot line up: count it as a failed try
+                self.tries, self.t_approach, self.waypoint = self.tries + 1, None, None
+                if self.tries > self.retries:
+                    self.finish("failed", f"could not line up behind the object; pushed {progress:.2f} m")
+                return np.zeros(3, np.float32)
+            behind = o - dvec * back
+            ahead = float((r - o) @ dvec)               # > 0: robot is on the far side, walk around
+            side = float((r - o) @ self.n)
+            if self.waypoint is None and ahead > -0.05:
+                self.waypoint = o + self.n * (1 if side >= 0 else -1) * (back + 0.03) - dvec * 0.03
+            if self.waypoint is not None:
+                cmd, dist = self._goto(sim, *self.waypoint, push_dir)
+                if cmd is not None:
+                    return cmd
+                self.waypoint = None
+            cmd, dist = self._goto(sim, *behind, push_dir)
+            if cmd is not None:
+                return cmd
+            e = wrap(push_dir - yaw)
+            if abs(e) > 0.12:
+                return np.array([0, 0, np.clip(2.0 * e, -0.8, 0.8)], np.float32)
+            self.phase, self.t_approach, self.t_push = "push", None, float(sim.data.time)
+        if sim.perception_mode == "eye":   # pushed blind for too long (big things should stay in view): go and look
+            mem = self._mem(sim)
+            last = max(self.t_push, mem["last_seen_s"] if mem else 0.0, self.sight[0] if self.sight else 0.0)
+            if float(sim.data.time) - last > (3.0 if self.half >= 0.05 else 10.0):
+                self.phase, self.t_verify = "verify", float(sim.data.time)
+                return np.zeros(3, np.float32)
+        # push: object in the robot frame
+        c, s = math.cos(yaw), math.sin(yaw)
+        rel = o - r
+        fx, ly = c * rel[0] + s * rel[1], -s * rel[0] + c * rel[1]
+        if fx < 0.02 or fx > self.half + self.CONTACT + 0.14 or abs(ly) > self.half + 0.06:
+            self.tries += 1
+            if self.tries > self.retries:
+                self.finish("failed", f"lost the object {self.tries} times; pushed {progress:.2f} m")
+                return np.zeros(3, np.float32)
+            self.phase = "approach"
+            sim.log(f"push: object slipped (forward {fx:.2f} m, left {ly:+.2f} m), lining up again")
+            return np.zeros(3, np.float32)
+        wz = float(np.clip(2.0 * wrap(push_dir - yaw) + 1.5 * ly, -0.5, 0.5))
+        vy = float(np.clip(1.2 * ly, -0.08, 0.08))
+        return np.array([self.speed, vy, wz], np.float32)
+
+
+
+def _mirror16(x: np.ndarray) -> np.ndarray:
+    """Left/right mirror of 16 joint targets in policy order (legs 0-4 / 5-9 swap with opposite signs,
+    neck yaw flips, head pitch stays, arms 12-13 / 14-15 swap with the same signs)."""
+    m = np.array(x, dtype=np.float32).copy()
+    m[..., 0:5], m[..., 5:10] = -x[..., 5:10], -x[..., 0:5]
+    m[..., 10] = -x[..., 10]
+    m[..., 12:14], m[..., 14:16] = x[..., 14:16], x[..., 12:14]
+    return m
+
+
+class GetUpRoutines:
+    """Open-loop get-up motions found by scripts/soccat_getup_search.py: per lying pose, joint-target knots
+    0.4 s apart (policy order). The robot settles, plays the knots, ramps to STAND and holds it."""
+
+    def __init__(self, directory: Path = GETUP_DIR):
+        self.knots: dict[str, np.ndarray] = {}
+        self.goal_pose: dict[str, np.ndarray] = {}   # routines that end in crouch_sit (--goal crouch): its pose
+        for f in sorted(Path(directory).glob("best-*.npz")) if Path(directory).exists() else []:
+            z = np.load(f, allow_pickle=True)
+            if bool(z.get("ok", False)) or "force" in f.name:
+                name = f.stem[len("best-"):].replace("-force", "")
+                self.knots[name] = np.asarray(z["knots"], np.float32)
+                if "goal" in z.files and str(z["goal"]) == "crouch":
+                    self.goal_pose[name] = np.asarray(z["goal_pose"], np.float32)
+        if "side" in self.knots and "side_mirror" not in self.knots:
+            self.knots["side_mirror"] = _mirror16(self.knots["side"])
+            if "side" in self.goal_pose:
+                self.goal_pose["side_mirror"] = _mirror16(self.goal_pose["side"][None])[0]
+
+    @staticmethod
+    def classify(R: np.ndarray, z: float, stand_z: float) -> str:
+        """Lying pose from the trunk rotation (columns = body axes in the world)."""
+        if R[2, 2] > 0.5:
+            return "upright" if z > 0.85 * stand_z else "rump_sit"
+        ax = {"face_down": -R[2, 0], "face_up": R[2, 0], "side": R[2, 1], "side_mirror": -R[2, 1]}
+        return max(ax, key=ax.get)
+
+    def target(self, name: str, t: float, home: np.ndarray, start: np.ndarray):
+        """Joint targets (policy order) t s into routine `name`, or None when it has finished."""
+        k = self.knots[name]
+        end = self.goal_pose.get(name, home)
+        path = np.concatenate([start[None], k, end[None]])
+        n_mot = len(k) * GETUP_KNOT_S
+        if t < GETUP_SETTLE_S:
+            return start
+        t -= GETUP_SETTLE_S
+        if t < n_mot:
+            u = t / GETUP_KNOT_S
+            i = int(u)
+            return path[i] + (u - i) * (path[i + 1] - path[i])
+        t -= n_mot
+        if t < GETUP_RAMP_S:
+            return path[-2] + (t / GETUP_RAMP_S) * (path[-1] - path[-2])
+        return end if t < GETUP_RAMP_S + GETUP_HOLD_S else None
+
 # ----------------------------------------------------------------------------------------------
 
 class SimCore:
     def __init__(self, registry: PolicyRegistry, policy: str | None = None, plastic_gears=False,
-                 vin=7.4, mass_kg=None, seed=0):
+                 vin=7.4, mass_kg=None, seed=0, robot: str = DEFAULT_ROBOT,
+                 firm_floor: bool = False):
         self.registry = registry
+        self.spec = get_spec(robot)
+        # servo gears: the model's training default (v1.4 metal hips/knees, v1.5 all plastic) unless forced
+        plastic_gears = plastic_gears or not self.spec.metal_gears
         self.lock = threading.RLock()
         self.events = collections.deque(maxlen=60)
         self.plastic_gears = plastic_gears
+        self.substeps = FIRM_SUBSTEPS if firm_floor else 1   # physics steps per 5 ms
         self._build(plastic_gears, vin, mass_kg, seed)
 
         self.cmd = np.zeros(3, np.float32)
@@ -157,6 +409,15 @@ class SimCore:
         self.behavior: Behavior | None = None
         self.last_behavior: Behavior | None = None
         self.paused, self.speed, self.auto_reset = False, 1.0, False
+        self.getup_routines = GetUpRoutines()
+        self.getup_policy = None
+        if GETUP_POLICY in registry.names():
+            try:
+                self.getup_policy = registry.get(GETUP_POLICY)
+            except Exception as e:  # noqa: BLE001
+                self.log(f"get-up policy not loaded: {e}")
+        self.auto_getup = bool(self.getup_policy or self.getup_routines.knots)   # try to get up after a fall (else wait for reset)
+        self.getup: dict | None = None
         self.fallen, self.fallen_since = False, None
         self.push_force, self.push_until = np.zeros(3), -1.0
         self.pusher_enabled = False
@@ -166,17 +427,30 @@ class SimCore:
         self.camera_setter = None                # set by a viewer: f(position, look_at)
         self.on_api_action = None                # set by a viewer: f(route, body) for its activity log
         self.inbox: collections.deque = collections.deque(maxlen=10)   # human utterances for the agent
+        self.posture = "stand"   # stand | sit | standing_up: the last two run the crouch-sit policy (or the combined one's sit flag)
+        self.posture_t = 0.0
+        self.stops = 0   # how often someone said / pressed stop (the agent drops a plan made before it)
+        # voice input (the agent process reads the mic; the viewer / API choose the mode)
+        # what objects the LLM / behaviours use: "truth" = the simulator's positions, "eye" = only what the
+        # head camera has seen (perception.py), remembered in world coordinates
+        self.perception_mode = "truth"
+        self.memory = ObjectMemory()
+        self.mic = {"mode": "off", "hold_until": 0.0, "status": "voice off (needs agent.py --voice)"}
         self.policy = registry.get(policy or registry.default)
         self.reset_robot(0.0, 0.0, 0.0)
         self.log(f"policy {self.policy.name} loaded")
         self._render_q: queue.Queue = queue.Queue()
         threading.Thread(target=self._render_worker, daemon=True).start()
+        threading.Thread(target=self._perception_worker, daemon=True).start()
 
     # -- model ---------------------------------------------------------------------------------
     def _build(self, plastic, vin, mass_kg, seed):
+        SPEC, SCENE = self.spec, self.spec.scene_xml
         base = mujoco.MjModel.from_xml_path(str(SCENE))
         key = base.key("STAND")
-        self.stand_qpos = np.array(key.qpos[:N_ROBOT_Q])
+        # robot = free joint + servos + passive joints (v1.5 tail); props come after it in qpos / qvel
+        self.nq_robot, self.nv_robot = base.nq, base.nv
+        self.stand_qpos = np.array(key.qpos[:self.nq_robot])
         self.default = np.array(key.ctrl, dtype=np.float32)
         # eye camera on the head, looking along the trunk's forward axis at the STAND pose
         d0 = mujoco.MjData(base)
@@ -213,15 +487,19 @@ class SimCore:
                     gt = mujoco.mjtGeom.mjGEOM_BOX if k["type"] == "box" else mujoco.mjtGeom.mjGEOM_SPHERE
                     size = [k["half"]] * 3 if k["type"] == "box" else [k["half"], 0, 0]
                     b.add_geom(name=f"obj_{oid}", type=gt, size=size, rgba=[*rgb, 1.0], mass=k["mass"],
-                               contype=15, conaffinity=15, condim=4 if k["type"] == "sphere" else 3,
-                               friction=[0.8, 0.02, 0.002] if k["type"] == "sphere" else [0.8, 0.005, 0.0001])
+                               contype=15, conaffinity=15, condim=4 if k["type"] == "sphere" else 3, priority=1,
+                               friction=[PROP_FRICTION, 0.02, 0.002] if k["type"] == "sphere"
+                               else [PROP_FRICTION, 0.005, 0.0001])
                     self.slots[oid] = {"id": oid, "kind": kind, "color": cname, "park": np.array(pos)}
 
-        bam_model = ip.load_bam_model(ip.BAM_KP_FW, vin, ip.BAM_MAX_CURRENT)
+        bam_model = ip.load_bam_model(SPEC.kp_fw, vin, ip.BAM_MAX_CURRENT)   # the model's trained P gain
         self.model, self.data, self.bam, _ = ip.load_mujoco_with_bam(
-            str(SCENE), bam_model, PHYS_DT, None, ip.BAM_VIN_MIN,
+            str(SCENE), bam_model, PHYS_DT / self.substeps, VIN_SAG, ip.BAM_VIN_MIN,
             per_joint_motors=() if plastic else ip.BAM_PER_JOINT_MOTORS, edit_spec=edit)
         m = self.model
+        if self.substeps > 1:
+            m.geom_solref[:] = (FIRM_SOLREF_S, 1.0)
+            m.geom_solimp[:, :3] = (0.95, 0.99, 0.001)
         # the parked props 30 m away inflate the extent, which scales the near clip plane: keep the robot's
         m.stat.extent, m.stat.center[:] = base.stat.extent, base.stat.center
         robot_bodies = [i for i in range(1, m.nbody) if m.body_rootid[i] == m.body("trunk_base").id]
@@ -230,6 +508,7 @@ class SimCore:
             m.body_mass[robot_bodies] *= s
             m.body_inertia[robot_bodies] *= s
         self.robot_mass = float(m.body_mass[robot_bodies].sum())
+        SPEC = self.spec
         # Policies see joints in MuJoCo joint order (the body tree, as mjlab trains them); ctrl and the STAND
         # keyframe's ctrl are in actuator order. On SoCCat v1.4 the two differ at the arms: the spec's joint
         # lookup table maps between them.
@@ -237,6 +516,14 @@ class SimCore:
         self.policy_index_of_actuator = np.array(SPEC.policy_index_of_ctrl)
         self.default_policy = SPEC.from_ctrl(self.default).astype(np.float32)
         self.qadr = [int(m.joint(n).qposadr[0]) for n in SPEC.joint_names]   # policy order
+        # upper-body override (mimic / gestures): absolute joint angles for the head and arms, slewed;
+        # the walking policy keeps the legs. Streamed poses expire 1 s after the last update.
+        self.upper_idx = {n: SPEC.joint_names.index(n) for n in UPPER_JOINTS}
+        self.upper_range = {n: tuple(m.jnt_range[m.joint(n).id]) for n in UPPER_JOINTS}
+        self.upper_goal: dict[str, float] = {}
+        self.upper_now: np.ndarray | None = None
+        self.upper_expires = 0.0
+        self.mimic_on = False   # playground/mimic.py streams /upper_pose only while this is on
         self.dadr = [int(m.joint(n).dofadr[0]) for n in SPEC.joint_names]
         self.trunk = m.body("trunk_base").id
         self.gyro_adr = m.sensor_adr[m.sensor("imu_ang_vel").id]
@@ -245,7 +532,8 @@ class SimCore:
             j = m.joint(f"obj_{oid}")
             slot["qadr"], slot["dadr"] = int(j.qposadr[0]), int(j.dofadr[0])
             slot["body"] = m.body(f"obj_{oid}").id
-        self.delay = ip.BamCommandDelay(ip.BAM_DELAY_MIN_LAG, ip.BAM_DELAY_MAX_LAG, seed=seed)
+        self.delay = ip.BamCommandDelay(ip.BAM_DELAY_MIN_LAG * self.substeps,
+                                        ip.BAM_DELAY_MAX_LAG * self.substeps, seed=seed)   # same milliseconds
 
     # -- logging / small getters --------------------------------------------------------------
     def log(self, text: str):
@@ -272,27 +560,51 @@ class SimCore:
         d = self.data
         now = float(d.time)
         b = self.behavior
-        if b is not None and not self.fallen:
+        if self.posture == "sit" and not self.fallen and (b.kind not in ("sit", "stand_up") if b else self.cmd.any()):
+            self.set_posture("standing_up")     # asked to go somewhere: stand up first
+        waits = self.posture == "standing_up" and b is not None and b.kind != "stand_up"
+        if b is not None and not self.fallen and not waits:
             if b.t0 is None:
                 b.t0 = now
             if now - b.t0 > b.timeout:
-                if b.kind == "command":
-                    b.finish("done", "duration elapsed")
+                if b.kind in ("command", "look_around"):
+                    b.finish("done", "duration elapsed" if b.kind == "command" else
+                             f"looked around; seen: {', '.join(self.memory.objects) or 'nothing'}")
                 else:
                     b.finish("failed", "timed out")
             else:
-                c = b.command(self)
+                try:
+                    c = b.command(self)
+                except Exception as e:  # noqa: BLE001 - e.g. its object was removed; the simulation must go on
+                    b.finish("failed", str(e).strip("'\""))
                 if b.status == "running":
                     lim = self.policy_limits()
+                    v = math.hypot(c[0], c[1])
+                    if b.kind not in ("command", "look_around"):
+                        if 0 < v < MIN_SPEED:
+                            c = np.array([c[0] * MIN_SPEED / v, c[1] * MIN_SPEED / v, c[2]])
+                        elif v == 0 and 0 < abs(c[2]) < MIN_TURN:
+                            c = np.array([0, 0, math.copysign(MIN_TURN, c[2])])
                     self.cmd = np.array([np.clip(c[0], *lim["vx"]), np.clip(c[1], *lim["vy"]),
                                          np.clip(c[2], *lim["wz"])], np.float32)
             if b.status != "running":
                 self._end_behavior()
 
         if self.fallen:
-            target = self.default.copy()
+            target = self._getup_step(now)
+        elif self.posture != "stand":
+            down = self.posture == "sit"
+            if self._sits_itself():
+                act = self.policy.act(self._signals(), np.zeros(3, np.float32), sit=down)
+            else:                              # the separate crouch-sit policy: its vx is its sit flag
+                act = self._crouch_policy().act(self._signals(), np.array([float(down), 0, 0], np.float32))
+            target = self._apply_upper(self.default_policy + act, now)
+            target = target[self.policy_index_of_actuator]
+            if self.posture == "standing_up" and now - self.posture_t > 1.0 and self._upright():
+                self.set_posture("stand")
         else:
-            target = (self.default_policy + self.policy.act(self._signals(), self.cmd))[self.policy_index_of_actuator]
+            target = self._apply_upper(self.default_policy + self.policy.act(self._signals(), self.cmd), now)
+            target = target[self.policy_index_of_actuator]
         self.delay.command = np.array(target, dtype=float)
         if now < self.push_until:          # API / GUI push (leave xfrc alone otherwise: viewers perturb with it)
             d.xfrc_applied[self.trunk, :3] = self.push_force
@@ -300,22 +612,251 @@ class SimCore:
         elif getattr(self, "_pushing", False):
             d.xfrc_applied[self.trunk, :3] = 0
             self._pushing = False
-        for _ in range(DECIMATION):
+        for _ in range(DECIMATION * self.substeps):
             self.delay.apply(self.bam)
             self.bam.update()
             mujoco.mj_step(self.model, d)
 
         R = d.xmat[self.trunk].reshape(3, 3)
         down = R[2, 2] < 0.5 or d.xpos[self.trunk][2] < 0.06
+        # sitting on the rump is stable but the walker cannot leave it: 1 s there counts as down
+        low = d.xpos[self.trunk][2] < 0.075 and "rump" not in self.policy.name
+        self._low_since = (getattr(self, "_low_since", None) or float(d.time)) if low else None
+        down = down or (low and d.time - self._low_since > 1.0)
         if down and not self.fallen:
             self.fallen, self.fallen_since = True, float(d.time)
+            self.posture = "stand"
             self.cmd[:] = 0
-            if self.behavior is not None:
+            if isinstance(self.behavior, PushObject) and self.behavior.endless and self.auto_getup:
+                self.behavior.interrupted()
+            elif self.behavior is not None:
                 self.behavior.finish("failed", "robot fell")
                 self._end_behavior()
             self.log("robot fell over")
-        if self.fallen and self.auto_reset and d.time - self.fallen_since > 2.0:
+        if self.fallen and self.auto_reset and self.getup is None and d.time - self.fallen_since > 2.0 \
+                and (not self.auto_getup or getattr(self, "_getup_gave_up", False)):
             self.reset_robot()
+
+    # -- getting up ----------------------------------------------------------------------------
+    def _crouched(self) -> bool:
+        R = self.data.xmat[self.trunk].reshape(3, 3)
+        return R[2, 2] > math.cos(math.radians(25)) and self.data.xpos[self.trunk][2] > 0.075   # crouch_sit 93.5 mm
+
+    def _sits_itself(self) -> bool:
+        """The current walker is a combined walk-and-sit policy: one network, no handover."""
+        return getattr(self.policy, "sit_obs", None) is not None
+
+    def _gets_up_itself(self) -> bool:
+        """The current policy also learnt the get-up: no separate get-up policy needed."""
+        return getattr(self.policy, "getup_obs", None) is not None
+
+    def _crouch_policy(self):
+        """The crouch-sit policy (stands up from crouch on a zero command), loaded on first use."""
+        if not hasattr(self, "_crouch_pol"):
+            names = [n for n in self.registry.names() if "sitcrouch" in n]
+            names.sort(key=lambda n: (n != "v15-sitcrouch", n))
+            try:
+                self._crouch_pol = self.registry.get(names[0]) if names else None
+            except Exception as e:  # noqa: BLE001
+                self.log(f"get-up: cannot load the crouch-sit policy: {e}")
+                self._crouch_pol = None
+        return self._crouch_pol
+
+    def _upright(self) -> bool:
+        R = self.data.xmat[self.trunk].reshape(3, 3)
+        return R[2, 2] > math.cos(math.radians(25)) and self.data.xpos[self.trunk][2] > 0.9 * self.stand_qpos[2]
+
+    def _getup_step(self, now: float) -> np.ndarray:
+        """Joint targets (actuator order) while fallen: hold STAND until settled, then play get-up routines."""
+        home = self.default_policy
+        g = self.getup
+        if g is None:
+            if not self.auto_getup or getattr(self, "_getup_gave_up", False) or now - self.fallen_since < 1.0:
+                return self.default.copy()
+            if self.getup_policy is not None or self._gets_up_itself():
+                return self._getup_policy_step(now)
+            R = self.data.xmat[self.trunk].reshape(3, 3)
+            pose = GetUpRoutines.classify(R, float(self.data.xpos[self.trunk][2]), float(self.stand_qpos[2]))
+            if pose == "upright":
+                self._recovered("it was not really down")
+                return self.default.copy()
+            if pose not in self.getup_routines.knots:
+                self.log(f"get-up: no routine for {pose}; waiting for reset")
+                self._getup_gave_up = True
+                return self.default.copy()
+            start = (self.data.qpos[self.qadr]).astype(np.float32)
+            self.getup = g = {"pose": pose, "t0": now, "start": start, "attempt": getattr(self, "_getup_attempt", 0) + 1}
+            self._getup_attempt = g["attempt"]
+            self.log(f"get-up: lying {pose.replace('_', ' ')}, attempt {g['attempt']}")
+        if g.get("phase") == "policy":
+            return self._getup_policy_step(now)
+        if g.get("phase") == "handover":   # crouch-sit policy, command 0 = stand up
+            if self._upright():
+                self.policy = g["prev_policy"]
+                self.getup = None
+                self._recovered(f"got up from {g['pose'].replace('_', ' ')} (via crouch, then the crouch-sit policy)")
+                return self.default.copy()
+            if now - g["t1"] > 4.0:
+                self.policy = g["prev_policy"]
+                self.policy.reset()
+                g["phase"] = None
+                tgt = None
+            else:
+                return (home + self.policy.act(self._signals(), np.zeros(3, np.float32)))[self.policy_index_of_actuator]
+        else:
+            tgt = self.getup_routines.target(g["pose"], now - g["t0"], home, g["start"])
+        if tgt is None and g.get("phase") is None and g["pose"] in self.getup_routines.goal_pose \
+                and self._crouched() and self._crouch_policy() is not None:
+            g.update(phase="handover", t1=now, prev_policy=self.policy)
+            self.policy = self._crouch_policy()
+            self.policy.reset()
+            self.log("get-up: crouched; crouch-sit policy standing up")
+            return (home + self.policy.act(self._signals(), np.zeros(3, np.float32)))[self.policy_index_of_actuator]
+        if tgt is None:
+            self.getup = None
+            if self._upright():
+                self._recovered(f"got up from {g['pose'].replace('_', ' ')}")
+            elif g["attempt"] >= GETUP_ATTEMPTS:
+                self._getup_gave_up = True
+                self.log(f"get-up: failed {g['attempt']} times" + ("; resetting" if self.auto_reset else "; call reset"))
+            else:
+                self.fallen_since = now   # settle again, re-classify, retry
+            return self.default.copy()
+        return tgt[self.policy_index_of_actuator]
+
+    def _getup_policy_step(self, now: float) -> np.ndarray:
+        """Closed-loop get-up with the trained policy until upright for 0.6 s; a try that fails is settled and retried."""
+        g = self.getup
+        if g is None:
+            R = self.data.xmat[self.trunk].reshape(3, 3)
+            pose = GetUpRoutines.classify(R, float(self.data.xpos[self.trunk][2]), float(self.stand_qpos[2]))
+            self._getup_attempt = getattr(self, "_getup_attempt", 0) + 1
+            self.getup = g = {"pose": pose, "t0": now, "phase": "policy", "attempt": self._getup_attempt, "up": None}
+            (self.policy if self._gets_up_itself() else self.getup_policy).reset()
+            self.log(f"get-up: {pose.replace('_', ' ')}, try {g['attempt']}")
+        g["up"] = (g["up"] if g["up"] is not None else now) if self._upright() else None
+        if g["up"] is not None and now - g["up"] > 0.6:
+            self._recovered(f"up from {g['pose'].replace('_', ' ')} in {g['up'] - g['t0']:.1f} s (try {g['attempt']})")
+            return self.default.copy()
+        if now - g["t0"] > GETUP_POLICY_S and g["up"] is None:
+            self.getup = None
+            if g["attempt"] >= GETUP_POLICY_ATTEMPTS:
+                self._getup_gave_up = True
+                self.log(f"get-up: failed {g['attempt']} times" + ("; resetting" if self.auto_reset else "; call reset"))
+            else:
+                self.fallen_since = now   # relax toward STAND for 1 s, then try again
+            return self.default.copy()
+        zero = np.zeros(3, np.float32)
+        act = (self.policy.act(self._signals(), zero, getup=True) if self._gets_up_itself()
+               else self.getup_policy.act(self._signals(), zero))
+        target = self.default_policy + act
+        return target[self.policy_index_of_actuator]
+
+    def lay_down(self, pose: str = "face_down") -> dict:
+        """Put the robot down where it is, at rest, in one of LAY_DOWN (to try the get-up)."""
+        if pose not in LAY_DOWN:
+            raise KeyError(f"unknown pose {pose!r}; use {list(LAY_DOWN)}")
+        (roll, pitch), z, legs, tail = LAY_DOWN[pose]
+        with self.lock:
+            self.reset_robot()
+            d, m = self.data, self.model
+            yaw = self.robot_xy_yaw()[2]
+            cr, sr, cp, sp, cy, sy = (f(x / 2) for x in (roll, pitch, yaw) for f in (math.cos, math.sin))
+            d.qpos[2] = z
+            d.qpos[3:7] = [cr * cp * cy + sr * sp * sy, sr * cp * cy - cr * sp * sy,
+                           cr * sp * cy + sr * cp * sy, cr * cp * sy - sr * sp * cy]
+            q = self.default_policy.copy()
+            if legs is not None:
+                q[:10] = legs
+            d.qpos[self.qadr] = q
+            for i in range(m.njnt):
+                if (m.joint(i).name or "").startswith("passive_tail"):
+                    d.qpos[m.jnt_qposadr[i]] = tail if m.joint(i).name.endswith("_pitch") else 0.0
+            mujoco.mj_forward(m, d)
+            self.bam.reset(d.qpos)
+            self.delay.reset(q[self.policy_index_of_actuator])
+            self.fallen, self.fallen_since = True, float(d.time)
+            self.posture = "stand"
+            self.log(f"laid down: {pose.replace('_', ' ')}")
+            return {"pose": pose, "auto_getup": self.auto_getup}
+
+    def _recovered(self, why: str):
+        self.fallen, self.getup = False, None
+        self._getup_attempt, self._getup_gave_up = 0, False
+        self.policy.reset()
+        self.cmd[:] = 0
+        self.log(f"get-up: {why}; walking policy back in control")
+
+    def _apply_upper(self, target: np.ndarray, now: float) -> np.ndarray:
+        """Blend the head/arm joints toward the override (slew 4 rad/s), and back to the policy after it ends."""
+        idx = list(self.upper_idx.values())
+        b = self.behavior
+        wanted = dict(PUSH_ARMS) if isinstance(b, PushObject) and b.phase == "push" and b.half >= 0.05 else {}
+        if self.upper_goal and (self.upper_expires <= 0 or time.time() < self.upper_expires):
+            wanted.update(self.upper_goal)      # a gesture / mimic asked for from outside wins
+        active = bool(wanted)
+        if not active and self.upper_now is None:
+            return target
+        goal = target[idx].copy()
+        if active:
+            for n, v in wanted.items():
+                goal[list(self.upper_idx).index(n)] = v
+        cur = goal.copy() if self.upper_now is None else self.upper_now
+        step = 4.0 * CONTROL_DT
+        cur = cur + np.clip(goal - cur, -step, step)
+        if not active and np.abs(cur - target[idx]).max() < 1e-3:
+            self.upper_now = None
+            return target
+        self.upper_now = cur
+        out = target.copy()
+        out[idx] = cur
+        return out
+
+    def set_upper_pose(self, pose: dict | None, hold: bool = False) -> dict:
+        """pose: {joint: angle_rad} for any of UPPER_JOINTS (absolute joint angles, clipped to the joint range);
+        None / {} releases them back to the policy. hold=False: expires 1 s after the last call (streaming)."""
+        with self.lock:
+            if not pose:
+                self.upper_goal = {}
+                return {"upper_body": "policy"}
+            bad = [n for n in pose if n not in self.upper_idx]
+            if bad:
+                raise KeyError(f"unknown joint(s) {bad}; use {list(self.upper_idx)}")
+            self.upper_goal = {**self.upper_goal, **{n: float(np.clip(v, *self.upper_range[n])) for n, v in pose.items()}}
+            self.upper_expires = 0.0 if hold else time.time() + 1.0
+            return {"upper_body": {n: round(v, 3) for n, v in self.upper_goal.items()}, "hold": hold}
+
+    def set_posture(self, posture: str):
+        """Sit down / stand up: a combined policy does it itself, otherwise the crouch-sit policy takes over (lock held)."""
+        if posture == self.posture:
+            return
+        if self._sits_itself():
+            pass
+        elif self._crouch_policy() is None:
+            raise RuntimeError("no sit policy (v15-sitcrouch) on this machine")
+        elif "stand" in (posture, self.posture):     # the other network takes over: it starts without memory
+            (self.policy if posture == "stand" else self._crouch_policy()).reset()
+        self.posture, self.posture_t = posture, float(self.data.time)
+        if posture == "sit":
+            self.cmd[:] = 0
+
+    def sit(self) -> dict:
+        return self._start(Posture(True))
+
+    def stand_up(self) -> dict:
+        return self._start(Posture(False))
+
+    def get_up(self) -> dict:
+        """Start (or restart) getting up now, whatever auto_getup says."""
+        with self.lock:
+            if not self.fallen:
+                return {"status": "not fallen"}
+            self._getup_attempt, self._getup_gave_up, self.getup = 0, False, None
+            self.fallen_since = float(self.data.time) - 1.0
+            prev, self.auto_getup = self.auto_getup, True
+            target = self._getup_step(float(self.data.time))
+            self.auto_getup = prev if self.getup is None else True
+            return {"status": "getting up" if self.getup else "no routine", "pose": (self.getup or {}).get("pose")}
 
     def _end_behavior(self):
         b = self.behavior
@@ -366,7 +907,18 @@ class SimCore:
         self.cmd_source = source
         return out
 
+    def hear(self, text: str, source: str = "") -> dict:
+        """Something a human said or typed: queued for the agent. "Stop ..." acts at once, without waiting for it."""
+        text = text.strip()[:300]
+        self.log(f'human{" (voice)" if source == "voice" else ""}: "{text}"')
+        if STOP_RE.match(text) and not re.search(r"\b(copy|mimic|imitat|mirror)", text, re.I):
+            self.inbox.clear()
+            self.stop()
+        self.inbox.append(text)
+        return {"queued": True}
+
     def stop(self) -> dict:
+        self.stops += 1
         with self.lock:
             if self.behavior is not None:
                 self.behavior.finish("cancelled", "stop")
@@ -390,11 +942,13 @@ class SimCore:
                                   timeout=15.0 + dist / 0.05))
 
     def go_to_object(self, oid, standoff=0.12, speed=0.2) -> dict:
-        slot = self._slot(oid)
-        half = OBJECT_KINDS[slot["kind"]]["half"]
+        with self.lock:
+            self.object_xy(oid)   # raises if unknown / not seen
+            kind = self.memory.objects[oid]["kind"] if self.perception_mode == "eye" else self._slot(oid)["kind"]
+        half = OBJECT_KINDS[kind]["half"]
 
         def target():  # a point `standoff` short of the object's centre, on the robot-object line
-            ox, oy = self.data.xpos[slot["body"]][:2]
+            ox, oy = self.object_xy(oid)
             rx, ry, _ = self.robot_xy_yaw()
             dx, dy = ox - rx, oy - ry
             n = math.hypot(dx, dy) or 1.0
@@ -402,14 +956,41 @@ class SimCore:
             return (ox - dx / n * back, oy - dy / n * back) if n > back else (rx, ry)
 
         with self.lock:
-            dist = math.hypot(*(self.data.xpos[slot["body"]][:2] - np.array(self.robot_xy_yaw()[:2])))
+            dist = math.hypot(*(self.object_xy(oid) - np.array(self.robot_xy_yaw()[:2])))
+
         def face():  # end facing the object
-            ox, oy = self.data.xpos[slot["body"]][:2]
+            ox, oy = self.object_xy(oid)
             rx, ry, _ = self.robot_xy_yaw()
             return math.atan2(oy - ry, ox - rx)
 
         b = WalkTo("go_to_object", {"object": oid, "standoff_m": standoff}, target, face, 0.04, speed,
                    timeout=15.0 + dist / 0.05)
+        return self._start(b)
+
+    def push_object(self, oid, distance=0.2, direction_deg=None, frame="robot", to=None, speed=0.2) -> dict:
+        """Push `oid` `distance` m. Direction: `to` = [x, y] world goal (distance = how far the object is from it),
+        else direction_deg (frame robot: relative to the robot's heading; world: absolute), else straight away
+        from the robot (along the robot -> object line). distance = None: keep pushing until stop()."""
+        with self.lock:
+            o = self.object_xy(oid)
+            kind = (self.memory.objects[oid]["kind"] if self.perception_mode == "eye" else self._slot(oid)["kind"])
+            rx, ry, yaw = self.robot_xy_yaw()
+            if to is not None:
+                dx, dy = float(to[0]) - o[0], float(to[1]) - o[1]
+                direction, distance = math.atan2(dy, dx), math.hypot(dx, dy)
+            elif direction_deg is not None:
+                direction = math.radians(direction_deg) + (yaw if frame == "robot" else 0.0)
+            else:
+                direction = math.atan2(o[1] - ry, o[0] - rx)
+            if OBJECT_KINDS[kind]["type"] == "sphere":
+                speed = min(speed, 0.12)   # a ball rolls away from a fast push and leaves the line
+            b = PushObject(self, oid, None if distance is None else float(distance), wrap(direction), speed=speed)
+        return self._start(b)
+
+    def look_around(self, turns=1.0) -> dict:
+        """Turn in place `turns` full circles at 0.5 rad/s so the head camera sweeps the room."""
+        b = TimedCommand([0.0, 0.0, 0.5], duration=2 * math.pi * turns / 0.5)
+        b.kind, b.params = "look_around", {"turns": turns}
         return self._start(b)
 
     def turn_to(self, heading_deg, relative=False) -> dict:
@@ -443,8 +1024,8 @@ class SimCore:
             q = self.stand_qpos.copy()
             q[0], q[1], q[2] = x, y, q[2] + 0.005
             q[3:7] = [math.cos(yaw / 2), 0, 0, math.sin(yaw / 2)]
-            d.qpos[:N_ROBOT_Q] = q
-            d.qvel[:N_ROBOT_V] = 0
+            d.qpos[:self.nq_robot] = q
+            d.qvel[:self.nv_robot] = 0
             d.xfrc_applied[self.trunk] = 0
             mujoco.mj_forward(self.model, d)
             self.bam.reset(d.qpos)
@@ -454,7 +1035,9 @@ class SimCore:
                 self.behavior.finish("cancelled", "robot reset")
                 self._end_behavior()
             self.cmd[:] = 0
-            self.fallen = False
+            self.posture = "stand"
+            self.fallen, self.getup = False, None
+            self._getup_attempt, self._getup_gave_up = 0, False
             self.log(f"robot reset at ({x:+.2f}, {y:+.2f}), yaw {math.degrees(yaw):+.0f} deg")
             return {"position": [x, y], "yaw_deg": math.degrees(yaw)}
 
@@ -462,6 +1045,7 @@ class SimCore:
         pol = self.registry.get(name)   # load outside the lock (ONNX session creation)
         with self.lock:
             self.policy = pol
+            self.posture = "stand"
             self.policy.reset()
             self.log(f"switched policy to {name}")
             return self.policy_info()
@@ -499,6 +1083,28 @@ class SimCore:
             return {"enabled": self.pusher_enabled, "position": self.data.mocap_pos[self.pusher_mocap].tolist()}
 
     # -- objects -------------------------------------------------------------------------------
+    def object_xy(self, oid: str) -> np.ndarray:
+        """Where the robot believes `oid` is: simulator truth, or (eye mode) the perception memory. In eye mode
+        an object being pushed is often below the camera's view: while it was last seen in contact range,
+        assume it travels with the robot's front."""
+        if self.perception_mode != "eye":
+            return self.data.xpos[self._slot(oid)["body"]][:2].copy()
+        o = self.memory.objects.get(oid)
+        if o is None:
+            raise KeyError(f"I have not seen {oid!r}; seen: {', '.join(self.memory.objects) or 'nothing yet'} "
+                           f"(look around first)")
+        p = np.array(o["position"][:2])
+        b = self.behavior
+        if isinstance(b, PushObject) and b.phase == "push" and float(self.data.time) - o["last_seen_s"] > 0.3:
+            x, y, yaw = self.robot_xy_yaw()
+            f = np.array([math.cos(yaw), math.sin(yaw)])
+            p = np.array([x, y]) + (PushObject.CONTACT + b.half + 0.01) * f
+            if b.sight is not None and float(self.data.time) - b.sight[0] < 1.0:   # part of it is in view: which side?
+                left = np.array([-f[1], f[0]])
+                p = p + left * float(np.clip((b.sight[1] - np.array([x, y])) @ left, -0.2, 0.2))
+            o["position"][:2] = [float(p[0]), float(p[1])]
+        return p
+
     def _slot(self, oid: str) -> dict:
         if oid not in self.active:
             raise KeyError(f"no spawned object {oid!r}; spawned: {', '.join(self.active) or 'none'}")
@@ -516,7 +1122,7 @@ class SimCore:
             slot = next((s for s in free if s["color"] not in used), free[0])  # prefer an unused colour
             rx, ry, yaw = self.robot_xy_yaw()
             if x is None or y is None:   # default: 25 cm in front of the robot
-                frame, x, y = "robot", 0.25, 0.0
+                frame, x, y = "robot", 0.20 + 1.5 * OBJECT_KINDS[kind]["half"], 0.0
             if frame == "robot":
                 c, s = math.cos(yaw), math.sin(yaw)
                 x, y = rx + c * x - s * y, ry + s * x + c * y
@@ -564,6 +1170,14 @@ class SimCore:
                 "distance_m": round(float(math.hypot(dx, dy)), 3),
                 "bearing_deg": round(math.degrees(math.atan2(ly, fx)), 1)}
 
+    def _objects_info(self) -> list[dict]:
+        if self.perception_mode != "eye":
+            return [self._obj_info(s) for s in self.active.values()]
+        now = float(self.data.time)
+        return [{"id": oid, "kind": o["kind"], "color": o["color"], "size": OBJECT_KINDS[o["kind"]]["note"],
+                 "position": [round(v, 3) for v in o["position"]], "relative_to_robot": self._rel(o["position"]),
+                 "seen_s_ago": round(now - o["last_seen_s"], 1)} for oid, o in self.memory.objects.items()]
+
     def _obj_info(self, slot) -> dict:
         k = OBJECT_KINDS[slot["kind"]]
         p = self.data.xpos[slot["body"]]
@@ -605,12 +1219,17 @@ class SimCore:
             p = d.xpos[self.trunk]
             b = self.behavior or self.last_behavior
             return {
-                "time_s": round(float(d.time), 2), "paused": self.paused, "speed": self.speed,
+                "time_s": round(float(d.time), 2), "paused": self.paused, "speed": self.speed, "stops": self.stops,
                 "robot": {"position": [round(float(v), 3) for v in p],
                           "yaw_deg": round(math.degrees(yaw_of(R)), 1),
                           "velocity": {"forward_mps": round(float(lin[0]), 3), "left_mps": round(float(lin[1]), 3),
                                        "yaw_rate_radps": round(float(d.qvel[5]), 3)},
-                          "fallen": self.fallen, "tilt_deg": round(math.degrees(math.acos(np.clip(R[2, 2], -1, 1))), 1),
+                          "fallen": self.fallen, "posture": self.posture,
+                          "getting_up": {"pose": self.getup["pose"], "attempt": self.getup["attempt"]} if self.getup else
+                          {"pose": "settling", "attempt": getattr(self, "_getup_attempt", 0)}
+                          if self.fallen and self.auto_getup and self.getup_policy
+                          and not getattr(self, "_getup_gave_up", False) else None,
+                          "tilt_deg": round(math.degrees(math.acos(np.clip(R[2, 2], -1, 1))), 1),
                           "mass_kg": round(self.robot_mass, 3),
                           "servos": "all plastic gears" if self.plastic_gears else "metal-gear hips/knees"},
                 "command": {"vx": round(float(self.cmd[0]), 3), "vy": round(float(self.cmd[1]), 3),
@@ -619,7 +1238,8 @@ class SimCore:
                 "policy": self.policy_info(),
                 "pusher": {"enabled": self.pusher_enabled,
                            "position": [round(float(v), 3) for v in d.mocap_pos[self.pusher_mocap]]},
-                "objects": [self._obj_info(s) for s in self.active.values()],
+                "objects": self._objects_info(),
+                "perception": self.perception_mode,
                 "camera": self.camera_info(),
                 "recent_events": [f"t={t}: {e}" for t, e in list(self.events)[-8:]],
             }
@@ -627,25 +1247,71 @@ class SimCore:
     def describe(self) -> dict:
         free = {k: [c for c, _ in COLORS[:v["count"]]] for k, v in OBJECT_KINDS.items()}
         return {
-            "robot": "SoCCat v1.4: ~1 kg, ~25 cm tall cat-shaped biped with 16 XL330 servos (legs, neck, arms). "
+            "robot": f"SoCCat {self.spec.model_version}: ~1 kg, ~25 cm tall cat-shaped biped with 16 XL330 servos (legs, neck, arms). "
                      "It walks with a learned velocity policy; it has no hands, but it can nudge or push light "
                      "objects with its body and feet by walking into them.",
             "frames": "World: metres, x/y on the floor, z up; yaw counter-clockwise from +x. Robot frame: "
                       "forward = heading, left = 90 deg counter-clockwise. The robot starts at the origin facing +x.",
             "walking": "Commands are body-frame velocities: vx forward (m/s), vy left (m/s), wz turn left (rad/s). "
-                       "The gait stands still for |v| < ~0.03 m/s. Realistic: forward 0.05-0.25, back up to 0.2, "
-                       "sideways up to ~0.09, turning up to ~0.85 rad/s. Heading drifts ~1 deg/s when walking "
+                       "The gait stands still for |v| < ~0.1 m/s. Realistic: forward 0.12-0.25, back 0.1, "
+                       "sideways 0.1, turning up to ~0.85 rad/s. Heading drifts ~1 deg/s when walking "
                        "open-loop, so prefer walk_to / go_to_object (closed loop) for reaching places.",
             "objects": {k: v["note"] for k, v in OBJECT_KINDS.items()},
             "object_ids": "<kind>_<color>, e.g. cube_red; available colours per kind: " + str(free),
             "pusher": "A ~6 cm sphere the human drags in the viewer (or you place) that physically pushes things.",
             "camera": "camera = the human's current viewpoint in the viewer. Use it to interpret 'left', 'towards "
                       "me', etc.; get_image(view='user') shows exactly what they see.",
-            "falls": "If the robot falls, it stops; call reset (it stands up where it fell).",
+            "falls": "If the robot falls, it tries to get up by itself (get_up restarts that; robot.getting_up "
+                     "shows progress) when get-up motions are installed; otherwise, or if that fails, call reset "
+                     "(it stands up where it fell).",
             "policies": self.registry.describe(),
         }
 
     # -- offscreen rendering for the LLM -------------------------------------------------------
+    def eye_rgbd(self, width=320, height=240, timeout=10.0) -> dict:
+        done, box = threading.Event(), {}
+        self._render_q.put(("eye_rgbd", int(width), int(height), box, done))
+        if not done.wait(timeout):
+            raise TimeoutError("render timed out")
+        if "error" in box:
+            raise RuntimeError(box["error"])
+        return box
+
+    def perceive(self) -> list[dict]:
+        """One look through the head camera: detections (world positions), and update the memory."""
+        f = self.eye_rgbd()
+        cut = []   # blobs cut off by the image edge: no size or label, but they show where a big object is
+        dets = detect(f["rgb"], f["depth"], f["cam_pos"], f["cam_mat"], f["fovy"], cut)
+        b = self.behavior
+        if isinstance(b, PushObject):
+            mine = [c for c in cut if c["color"] == b.oid.rsplit("_", 1)[-1] and c["range_m"] < 0.35]
+            if mine:
+                b.sight = (f["t"], np.array(max(mine, key=lambda c: c["pixels"])["position"][:2]))
+        H, W = f["depth"].shape
+        fl = (H / 2) / math.tan(math.radians(f["fovy"]) / 2)
+
+        def in_view(p):   # would this remembered object be visible now (in frame, in range, not hidden)?
+            c = f["cam_mat"].T @ (np.array([p[0], p[1], max(p[2], 0.01)]) - f["cam_pos"])
+            if c[2] > -0.05 or -c[2] > 1.2:
+                return False
+            u, v = W / 2 + fl * c[0] / -c[2], H / 2 - fl * c[1] / -c[2]
+            if not (5 <= u < W - 5 and 5 <= v < H - 5):
+                return False
+            return f["depth"][int(v), int(u)] > -c[2] - 0.05
+        with self.lock:
+            self.memory.update(dets, f["t"], in_view)
+        return dets
+
+    def _perception_worker(self, hz=4.0):
+        while True:
+            time.sleep(1.0 / hz)
+            if self.perception_mode == "eye" and not self.paused:
+                try:
+                    self.perceive()
+                except Exception as e:  # noqa: BLE001
+                    self.log(f"perception error: {type(e).__name__}: {e}")
+                    time.sleep(2.0)
+
     def render(self, view="user", width=640, height=480, timeout=10.0) -> bytes:
         done = threading.Event()
         box = {}
@@ -662,6 +1328,25 @@ class SimCore:
         while True:
             view, w, h, box, done = self._render_q.get()
             try:
+                if view == "eye_rgbd":
+                    with self.lock:
+                        mujoco.mj_copyData(rdata, self.model, self.data)
+                    mujoco.mj_forward(self.model, rdata)
+                    for key, depth in (((w, h, "rgb"), False), ((w, h, "depth"), True)):
+                        if key not in renderers:
+                            self.model.vis.global_.offwidth = max(self.model.vis.global_.offwidth, w)
+                            self.model.vis.global_.offheight = max(self.model.vis.global_.offheight, h)
+                            renderers[key] = mujoco.Renderer(self.model, h, w)
+                            if depth:
+                                renderers[key].enable_depth_rendering()
+                    cid = self.model.camera("eye").id
+                    for key in ((w, h, "rgb"), (w, h, "depth")):
+                        renderers[key].update_scene(rdata, camera=cid)
+                    box["rgb"], box["depth"] = renderers[(w, h, "rgb")].render(), renderers[(w, h, "depth")].render()
+                    box["cam_pos"], box["cam_mat"] = rdata.cam_xpos[cid].copy(), rdata.cam_xmat[cid].reshape(3, 3).copy()
+                    box["fovy"], box["t"] = float(self.model.cam_fovy[cid]), float(rdata.time)
+                    done.set()
+                    continue
                 with self.lock:
                     mujoco.mj_copyData(rdata, self.model, self.data)
                     cam_state = dict(self.camera)

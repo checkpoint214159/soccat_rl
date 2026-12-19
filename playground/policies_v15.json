@@ -1,0 +1,81 @@
+{
+  "default": "v15-all-in-one",
+  "policies": [
+    {
+      "name": "v15-all-in-one",
+      "onnx": "../../policies/soccat-v15/all-in-one.onnx",
+      "description": "SoCCat v1.5 walks, sits (crouch), gets up after a fall and pushes crates with one network, distilled from v15-walk-quiet, v15-sitcrouch and v15-getup; it matches them in tests. Same weak spots: backwards is slow and turns, shoves while walking usually knock it over.",
+      "limits": {
+        "vx": [
+          -0.15,
+          0.25
+        ],
+        "vy": [
+          -0.1,
+          0.1
+        ],
+        "wz": [
+          -0.85,
+          0.85
+        ]
+      }
+    },
+    {
+      "name": "v15-walk-quiet",
+      "onnx": "../../policies/soccat-v15/walk-quiet.onnx",
+      "description": "SoCCat v1.5 walker with quiet arms (seed 1, fine-tuned from v15-walk-s1): arms move 1-4 deg instead of ~50, same speed, turning and balance. Backwards is weak (0.03 m/s and it turns).",
+      "limits": {
+        "vx": [
+          -0.15,
+          0.25
+        ],
+        "vy": [
+          -0.1,
+          0.1
+        ],
+        "wz": [
+          -0.85,
+          0.85
+        ]
+      }
+    },
+    {
+      "name": "v15-sitcrouch",
+      "onnx": "../../policies/soccat-v15/sit-crouch.onnx",
+      "description": "SoCCat v1.5 crouch sit/stand (from scratch): command vx 1 = sit (crouch), 0 = stand; 100% sat and stood again in eval. Not a walker.",
+      "limits": {
+        "vx": [
+          0.0,
+          1.0
+        ],
+        "vy": [
+          0.0,
+          0.0
+        ],
+        "wz": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "name": "v15-getup",
+      "onnx": "../../policies/soccat-v15/get-up.onnx",
+      "description": "SoCCat v1.5 get-up (Rise-Gentle seed 42 with the stronger arm penalty, iteration 2498): used automatically after a fall. Softer landings than the strict version: median peak in simulation about 40 N on the head and 60-66 N on the arms (strict: 100-140 and about 150; a plain fall: about 180 and 200). Simulation only; not tried on the real robot. Not a walker.",
+      "limits": {
+        "vx": [
+          0.0,
+          0.0
+        ],
+        "vy": [
+          0.0,
+          0.0
+        ],
+        "wz": [
+          0.0,
+          0.0
+        ]
+      }
+    }
+  ]
+}

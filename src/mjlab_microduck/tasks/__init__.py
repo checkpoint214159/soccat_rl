@@ -403,6 +403,14 @@ register_mjlab_task(
     rl_cfg=_dc_replace(SoccatRlCfg, experiment_name="soccat_v15_mimic", run_name="soccat_v15_mimic"),
     runner_cls=SoccatClockSymRunner,
 )
+# Arms within ~6 deg of rest instead of swinging; continue a finished MimicV2SymHat run (model_2999.pt) with it.
+register_mjlab_task(
+    task_id="Mjlab-Velocity-Flat-SoCCat-V15-QuietArms",
+    env_cfg=make_soccat_mimic_env_cfg(variant="v15", mass_kg=(0.9416, 1.085), ref="v2", quiet_arms=True),
+    play_env_cfg=make_soccat_mimic_env_cfg(play=True, variant="v15", mass_kg=(0.9416, 1.085), ref="v2", quiet_arms=True),
+    rl_cfg=_dc_replace(SoccatRlCfg, experiment_name="soccat_v15_mimic", run_name="soccat_v15_quiet"),
+    runner_cls=SoccatClockSymRunner,
+)
 for _g in (942, 1015, 1085):
     register_mjlab_task(
         task_id=f"Mjlab-Velocity-Flat-SoCCat-V15-Mimic-Mass{_g}",
@@ -420,3 +428,56 @@ register_mjlab_task(
     rl_cfg=SoccatRlCfg,
     runner_cls=SoccatClockSymRunner,
 )
+
+# SoCCat v1.5 skills (tasks/soccat_skills_env_cfg.py): microduck's SitStand and StandUp tasks adapted to SoCCat.
+#   -SitStand-...-V15-Crouch / -Rump: posture flag 0 = stand, 1 = sit (robot.yaml's crouch_sit / rump_sit).
+#   -StandUp-...-V15: get up from face-down / face-up / side / crouch sit, then hold the stand.
+from mjlab_microduck.tasks.microduck_sitstand_env_cfg import MicroduckSitStandRlCfg as _MdSitRl
+from mjlab_microduck.tasks.microduck_standup_env_cfg import MicroduckStandUpRlCfg as _MdUpRl
+from mjlab_microduck.tasks.soccat_skills_env_cfg import make_soccat_sitstand_env_cfg, make_soccat_standup_env_cfg
+
+for _pose, _suffix in (("crouch_sit", "Crouch"), ("rump_sit", "Rump")):
+    register_mjlab_task(
+        task_id=f"Mjlab-SitStand-Flat-SoCCat-V15-{_suffix}",
+        env_cfg=make_soccat_sitstand_env_cfg(_pose),
+        play_env_cfg=make_soccat_sitstand_env_cfg(_pose, play=True),
+        rl_cfg=_dc_replace(_MdSitRl, wandb_project="soccat", experiment_name=f"soccat_v15_sit_{_suffix.lower()}",
+                           run_name=f"soccat_v15_sit_{_suffix.lower()}"),
+        runner_cls=MicroduckOnPolicyRunner,
+    )
+register_mjlab_task(
+    task_id="Mjlab-StandUp-Flat-SoCCat-V15",
+    env_cfg=make_soccat_standup_env_cfg(),
+    play_env_cfg=make_soccat_standup_env_cfg(play=True),
+    rl_cfg=_dc_replace(_MdUpRl, wandb_project="soccat", experiment_name="soccat_v15_standup",
+                       run_name="soccat_v15_standup"),
+    runner_cls=MicroduckOnPolicyRunner,
+)
+
+# SoCCat v1.5 Rise (tasks/soccat_rise_env_cfg.py): rock onto the feet with momentum, then stand. -NoAssist is the A/B
+# without the fading lift. Same observations / actions as StandUp-V15, so soccat_skills_eval.py getup evaluates both.
+from mjlab_microduck.tasks.soccat_rise_env_cfg import make_soccat_rise_env_cfg, stabilise_ppo
+
+
+class SoccatRiseRunner(MicroduckOnPolicyRunner):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        stabilise_ppo(self.alg)
+
+
+# -Firm: firm floor and body contacts (the default soft ones were exploited, see firm_contacts).
+# -Strict: -Firm plus the self-collision pairs the ground set lacks (SOCCAT_V15_STRICT_COLLISION).
+# -Gentle: -Strict plus penalties on hard head / arm / trunk landings.
+for _assist, _firm, _strict, _suffix in ((True, False, False, ""), (False, False, False, "-NoAssist"),
+                                         (True, True, False, "-Firm"), (True, True, True, "-Strict"),
+                                         (True, True, True, "-Gentle")):
+    _g = _suffix == "-Gentle"
+    _n = "soccat_v15_rise" + ("" if _assist else "_noassist") + ("_gentle" if _g else "_strict" if _strict else "_firm" if _firm else "")
+    register_mjlab_task(
+        task_id=f"Mjlab-Rise-Flat-SoCCat-V15{_suffix}",
+        env_cfg=make_soccat_rise_env_cfg(assist=_assist, firm=_firm, strict=_strict, gentle=_g),
+        play_env_cfg=make_soccat_rise_env_cfg(play=True, firm=_firm, strict=_strict, gentle=_g),
+        rl_cfg=_dc_replace(_MdUpRl, wandb_project="soccat", experiment_name=_n, run_name=_n,
+                           algorithm=_dc_replace(_MdUpRl.algorithm, entropy_coef=0.002)),
+        runner_cls=SoccatRiseRunner,
+    )

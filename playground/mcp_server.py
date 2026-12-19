@@ -92,6 +92,66 @@ def go_to_object(object_id: str, standoff: float = 0.12, wait: bool = True, time
 
 
 @mcp.tool()
+def sit(wait: bool = True) -> dict:
+    """Sit down (a low crouch) and stay there until stand_up or any walking command."""
+    return _call("POST", "/sit", {"wait": wait, "timeout": 20})
+
+
+@mcp.tool()
+def stand_up(wait: bool = True) -> dict:
+    """Stand up from sitting."""
+    return _call("POST", "/stand_up", {"wait": wait, "timeout": 20})
+
+
+@mcp.tool()
+def push_object(object_id: str, distance: float = 0.2, direction_deg: float | None = None, frame: str = "robot",
+                to_x: float | None = None, to_y: float | None = None, until_stopped: bool = False,
+                wait: bool = True, timeout: float = 120.0) -> dict:
+    """Push a spawned object along the floor, closed loop: the robot walks around behind it, lines up and
+    keeps it centred while walking. Direction: to_x/to_y = a world point to push it to; else direction_deg
+    (frame='robot': relative to the robot's heading, + = left; 'world': absolute); else straight away
+    from the robot. until_stopped=True ignores distance and keeps pushing (returns at once) until stop.
+    Best with crate, big_crate and cube; 3 cm small cubes slip between the feet."""
+    body = {"id": object_id, "distance": distance, "direction_deg": direction_deg, "frame": frame,
+            "until_stopped": until_stopped, "wait": wait, "timeout": timeout}
+    if to_x is not None and to_y is not None:
+        body["to"] = [to_x, to_y]
+    return _call("POST", "/push_object", body, timeout=timeout + 10)
+
+
+@mcp.tool()
+def set_arms_head(pose: dict, hold: bool = True) -> dict:
+    """Pose the head and arms while the walking policy keeps balance (gestures: wave, point, arms up).
+    pose: absolute joint angles in rad for any of neck_yaw (+ left, +-1.57), head_pitch (+ nod down,
+    -0.26..0.17), left/right_shoulder_pitch (+ arm forward, -2.44..2.62; 2.6 = straight up),
+    left/right_shoulder_roll (+ arm out, -0.14..1.75). An empty pose hands them back to the policy.
+    Measured: standing stays within 5 deg of upright in every pose; walking works with arms posed but a
+    head turned 80 deg stalls forward walking."""
+    return _call("POST", "/upper_pose", {"pose": pose, "hold": hold})
+
+
+@mcp.tool()
+def mimic(on: bool = True) -> dict:
+    """Copy the person's arms and head (needs playground/mimic.py running with a camera)."""
+    return _call("POST", "/mimic", {"on": on})
+
+
+@mcp.tool()
+def look_around(turns: float = 1.0, wait: bool = True) -> dict:
+    """Turn in place (0.5 rad/s) so the head camera sweeps the room. In 'eye' perception mode this is how
+    the robot finds objects it has not seen yet."""
+    return _call("POST", "/look_around", {"turns": turns, "wait": wait, "timeout": 60})
+
+
+@mcp.tool()
+def set_perception(mode: str = "eye", forget: bool = False) -> dict:
+    """mode='eye': object lists and behaviours use only what the robot's head camera has seen (colour + depth
+    detection, remembered where last seen; get_state objects then carry seen_s_ago). mode='truth': the
+    simulator's exact positions. forget=True clears the robot's object memory."""
+    return _call("POST", "/perception", {"mode": mode, "forget": forget})
+
+
+@mcp.tool()
 def turn(heading_deg: float, relative: bool = True, wait: bool = True) -> dict:
     """Turn in place: by heading_deg (relative=True, positive = left) or to an absolute world yaw."""
     return _call("POST", "/turn", {"heading_deg": heading_deg, "relative": relative, "wait": wait, "timeout": 20})
@@ -124,7 +184,7 @@ def switch_policy(name: str) -> dict:
 @mcp.tool()
 def spawn_object(kind: str = "cube", x: float | None = None, y: float | None = None, frame: str = "robot",
                  color: str | None = None, z: float | None = None) -> dict:
-    """Spawn an object: kind cube | small_cube | big_box | ball. Position in frame 'robot' (default; x forward,
+    """Spawn an object: kind crate (16 cm) | big_crate (20 cm) | big_box (10 cm) | cube | small_cube | ball | big_ball. Position in frame 'robot' (default; x forward,
     y left) or 'world'; omitted = 25 cm in front of the robot. z above the floor drops it. Returns its id."""
     return _call("POST", "/spawn", {"kind": kind, "x": x, "y": y, "z": z, "frame": frame, "color": color})
 
