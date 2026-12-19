@@ -9,6 +9,7 @@ Default model: Qwen3.5-2B Q4_0 on llama.cpp (the chosen on-board candidate). If 
 answering at --server, the agent starts one itself from --gguf with 4 threads (the board has 4 cores).
 
     python3 playground/llm/agent.py --listen
+    python3 playground/llm/agent.py --voice               # + microphone (whisper.cpp), mode set in the viewer
     python3 playground/llm/agent.py --model Qwen/Qwen3.5-0.8B --listen   # transformers instead (dev)
 """
 
@@ -18,6 +19,7 @@ import argparse
 import atexit
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -26,10 +28,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from planner import SFT_SYSTEM, LlamaServerBackend, TransformersBackend  # noqa: E402
-from skills import ParseError, PlaygroundExecutor, parse, scene_summary  # noqa: E402
+from skills import ParseError, PlaygroundExecutor, check_plan, parse, scene_summary  # noqa: E402
 
 
 MEMORY: dict = {}   # the previous command and its program, so "it" / "there" / "again" can be resolved
+
+
+STOP_ONLY = re.compile(r"^\W*(?:(?:ok|okay|hey|please|now|no|robot|cat)\W+)*(?:stop|halt|freeze|whoa|enough|that'?s enough)"
+                       r"(?:\W+(?:it|that|this|there|now|right|please|pushing|moving|walking|going|turning|the|robot|cat|"
+                       r"crate|box|cube|ball|big|small|red|blue|green|yellow|purple|orange))*\W*$", re.I)
 
 
 def handle(be, ex: PlaygroundExecutor, utterance: str, log=print) -> dict:
@@ -37,9 +44,43 @@ def handle(be, ex: PlaygroundExecutor, utterance: str, log=print) -> dict:
     if "error" in st:
         log(f"playground not reachable: {st['error']}")
         return {"ok": False}
-    if st["robot"]["fallen"]:
-        ex._call("POST", "/reset", {})
-        st = ex.state()
+    low = utterance.lower()
+    if STOP_ONLY.match(utterance):      # the playground already stopped when it heard this; no need to plan
+        ex._call("POST", "/stop", {})
+        ex._call("POST", "/say", {"text": "OK, I stopped."})
+        log(f'> "{utterance}"  stopped')
+        return {"ok": True, "plan": "stop"}
+    stops = st.get("stops")
+    # copying a person is a mode, not a plan: handled before the planner (playground/mimic.py does the work)
+    if re.search(r"\b(stop|don'?t|quit)\b.*\b(copy|copying|mimic|mimicking|imitat\w*)\b", low):
+        ex._call("POST", "/mimic", {"on": False})
+        ex._call("POST", "/agent_note", {"text": "robot says: OK, I stopped copying you"})
+        log("  mimic off")
+        return {"ok": True}
+    if re.search(r"\b(copy|mimic|imitate|mirror|do what i do)\b", low):
+        ex._call("POST", "/mimic", {"on": True})
+        ex._call("POST", "/agent_note", {"text": "robot says: OK, I'll copy your arms and head"})
+        log("  mimic on (needs playground/mimic.py running with a camera)")
+        return {"ok": True}
+    if st["robot"]["fallen"]:   # let the robot get up by itself if it can, else stand it back up
+        t_end = time.time() + 40.0
+        while st["robot"]["fallen"] and (st["robot"].get("getting_up") or time.time() < t_end - 37.0) \
+                and time.time() < t_end:
+            time.sleep(0.5)
+            st = ex.state()
+        if st["robot"]["fallen"]:
+            ex._call("POST", "/reset", {})
+            st = ex.state()
+    if st.get("perception") == "eye":   # it only knows what it has seen: look first if a named thing is unknown
+        words = set(utterance.lower().replace(",", " ").split())
+        colours = {"red", "blue", "green", "yellow", "purple", "orange"} & words
+        kinds = {"cube", "ball", "box", "block"} & words
+        known = " ".join(o["id"] for o in st["objects"])
+        if any(c not in known for c in colours) or (kinds and not st["objects"]):
+            log("  (looking around first: I have not seen that yet)")
+            ex._call("POST", "/agent_note", {"text": "looking around first"})
+            ex._call("POST", "/look_around", {"turns": 1.0, "wait": True, "timeout": 40}, timeout=60)
+            st = ex.state()
     scene = scene_summary(st)
     ids = [o["id"] for o in st["objects"]]
     r = be.plan(scene, utterance, ids, previous=MEMORY.get("last"))
@@ -47,19 +88,19 @@ def handle(be, ex: PlaygroundExecutor, utterance: str, log=print) -> dict:
     log("  plan: " + r.text.replace("\n", " | "))
     ex._call("POST", "/agent_note", {"text": f'heard "{utterance}" -> {r.text.replace(chr(10), " | ")}'})
     try:
-        steps = parse(r.text, ids)
+        steps = check_plan(utterance, parse(r.text, ids))
     except ParseError as e:
         log(f"  could not parse the plan: {e}")
         ex._call("POST", "/say", {"text": "Sorry, I didn't get that."})
         return {"ok": False, "plan": r.text, "error": str(e)}
     MEMORY["last"] = f"{utterance} -> " + " | ".join(str(x).replace(chr(10), " | ") for x in steps)
-    ok, notes = ex.run(steps, log=log)
-    if not ok:
+    ok, notes = ex.run(steps, log=log, stops=stops)
+    if not ok and "cancelled: " not in notes[-1]:   # told to stop or given something else to do: not a failure
         ex._call("POST", "/say", {"text": "I couldn't finish that."})
     return {"ok": ok, "plan": r.text, "notes": notes, "seconds_planning": r.seconds}
 
 
-LLM_DIR = Path(os.environ.get("SOCCAT_LLM_DIR", "/home/kui/Desktop/soccat/llm"))
+LLM_DIR = Path(os.environ.get("SOCCAT_LLM_DIR", Path(__file__).resolve().parents[4] / "llm"))
 DEFAULT_GGUF = LLM_DIR / "models" / "Qwen3.5-2B-Q4_0.gguf"
 LLAMA_SERVER = LLM_DIR / "llama.cpp" / "build" / "bin" / "llama-server"
 
@@ -103,6 +144,10 @@ def main():
     ap.add_argument("--api", default="http://127.0.0.1:8765", help="playground API")
     ap.add_argument("--listen", action="store_true", help="take utterances from the viewer's text box")
     ap.add_argument("--say", nargs="*", help="run these utterances and exit")
+    ap.add_argument("--voice", action="store_true",
+                    help="microphone input (mode chosen in the viewer: off / always listening / hold to talk); "
+                         "needs whisper.cpp's whisper-server")
+    ap.add_argument("--whisper-model", type=Path, default=None, help="ggml whisper model (default base.en)")
     a = ap.parse_args()
     system = SFT_SYSTEM if a.sft else None
     if a.model:
@@ -111,6 +156,16 @@ def main():
         ensure_server(a.server, a.gguf, a.threads)
         be = LlamaServerBackend(a.server, system=system)
     ex = PlaygroundExecutor(a.api)
+    if a.voice:
+        a.listen = True   # transcripts arrive through the same inbox as the viewer's text box
+        import voice
+        try:
+            voice.start(a.api, model=a.whisper_model or voice.DEFAULT_WHISPER_MODEL)
+            ex._call("POST", "/mic", {"status": "voice ready; pick a mode"})
+            print("voice input ready (choose the mode in the viewer's Talk to the robot panel)", flush=True)
+        except RuntimeError as e:
+            print(f"voice input unavailable: {e}", flush=True)
+            ex._call("POST", "/mic", {"status": f"voice unavailable: {e}"})
     print(f"agent ready ({a.model or a.server}); playground {a.api}", flush=True)
     if a.say:
         for u in a.say:

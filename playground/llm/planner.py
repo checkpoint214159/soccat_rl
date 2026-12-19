@@ -19,12 +19,15 @@ from skills import GRAMMAR
 SYSTEM = """You control a small walking cat robot. Reply ONLY with commands, one per line:
 move DIR M (walk M metres; DIR = forward, back, left or right)
 turn DIR D (turn D degrees; DIR = left or right)
-go OBJ     (walk up to an object)
-push OBJ M (walk to an object and push it M m)
+go OBJ     (only walk up to an object, no pushing)
+push OBJ   (walk to an object and keep pushing it until told to stop)
+push OBJ M (push it only M m; use only if a distance or "a bit" is asked for)
 face OBJ   (turn toward an object, or "person")
 come       (walk to the person)
+sit        (sit down or crouch)
+stand      (stand up again)
 say TEXT   (speak)
-stop       (stand still)
+stop       (stop moving)
 Use object names exactly as listed (nearest first). Only add commands that were asked for.
 "a bit" = 0.2 m or 20 deg. "turn around" = turn left 180. "look at" = face.
 
@@ -47,11 +50,23 @@ Objects: cube_green 0.50 m behind (+175 deg); cube_red 0.90 m ahead-right (-30 d
 Command: push the green cube a little
 push cube_green 0.2
 
+Objects: crate_blue 0.70 m ahead (-10 deg); ball_red 0.90 m left (+80 deg).
+Command: push the blue crate
+push crate_blue
+
+Objects: ball_green 0.50 m ahead (+4 deg).
+Command: kick the ball
+push ball_green
+
 Objects: cube_red 0.15 m ahead (+2 deg); ball_blue 0.70 m right (-80 deg).
 Previous: go to the red cube -> go cube_red
 Command: look at the ball, then say hello
 face ball_blue
 say hello
+
+Objects: none.
+Command: sit down
+sit
 
 Objects: none.
 Person: 1.2 m behind (-170 deg).
@@ -83,8 +98,8 @@ def program_regex(object_ids: list[str]) -> str:
     names = "|".join(sorted({*object_ids, "person"}, key=len, reverse=True))
     num = r"[0-9]{1,3}(?:\.[0-9]{1,2})?"
     line = (rf"(?:move (?:forward|back|left|right) {num}|turn (?:left|right) {num}|go (?:{names})"
-            rf"|push (?:{names}) {num}|face (?:{names})"
-            rf"|come|say [^\n]{{1,80}}|stop)")
+            rf"|push (?:{names})(?: {num})?|face (?:{names})"
+            rf"|come|sit|stand|say [^\n]{{1,80}}|stop)")
     return rf"{line}(?:\n{line}){{0,7}}\n?"
 
 

@@ -7,9 +7,12 @@ exported ONNX does outside the training simulator.
 
 ```
 uv run playground/run.py                    # browser viewer http://127.0.0.1:8080 + API http://127.0.0.1:8765
-uv run playground/run.py --viewer native    # MuJoCo's own window instead (double-click a body, Ctrl+right-drag to push it)
+uv run playground/run.py --viewer native    # MuJoCo's own window instead: hold the arrow keys to drive; its keys are listed in the window
 uv run playground/run.py --mass-kg 1.15     # robot wearing a "hat"; --plastic-gears for all-plastic servos
 ```
+
+The v1.5 policies are in the umbrella repository (`MicroSocCat/policies/soccat-v15`), so run this from the `soccat_rl`
+submodule of a MicroSocCat checkout. Simulation only: none of them has run on the real robot.
 
 Built on existing software: [viser](https://viser.studio) + `mjviser` (the MuJoCo→browser bridge
 mjlab's own viewer uses), MuJoCo's native viewer, and the MCP Python SDK.
@@ -27,6 +30,115 @@ mjlab's own viewer uses), MuJoCo's native viewer, and the MCP Python SDK.
   - push buttons
   - "camera follows robot", pause, sim speed
   - a log of what the LLM did
+  - **Robot's view**: whether objects are known from the simulator (exact) or from **its own eyes**,
+    plus a Look around button (see below)
+  - **Talk to the robot**: what the agent said, and the **Voice** mode: Off, Always listening, or
+    Hold to talk (a button you hold while speaking). Needs `agent.py --voice`.
+  - **Try to get up after a fall** (needs get-up motions, see below) and **Reset if it stays down**
+
+## Sitting
+
+"Sit" / "crouch" (or the **Sit (crouch)** button) stops the robot and lowers it into the crouch sit, where it stays.
+"Stand up", or any walking command, brings it back up.
+The default policy, `v15-all-in-one`, walks, sits and gets up with one network. With the older walkers the playground switches to the
+separate crouch-sit policy. Only the crouch sit: the rump sit policy failed its evaluation.
+
+## Pushing things
+
+"Push the crate" keeps pushing until you say or type **stop** ("stop" acts at once, without waiting for the LLM; the
+Stop button does the same). "Push it a bit" / "push it 50 cm" pushes that far. If the object slips away or the robot
+falls, it lines up again and carries on. Without the LLM: **Keep pushing the nearest** in the objects folder.
+
+Bigger props: `crate` (16 cm, 150 g), `big_crate` (20 cm, 250 g), `big_ball` (14 cm, 60 g). Props slide with friction
+0.35 (it was 1.0). Measured over 45-60 s: big_crate 12-17 cm/s, balls 15-30, crate 1-16 (it sometimes slips off), 5 cm
+cube 1-20, 10 cm big_box about 1 (it jams under the belly), 3 cm small_cube about 1 (slips between the feet).
+
+## After a fall: get up instead of reset
+
+The default policy gets up by itself; the other v1.5 walkers hand over to the trained policy `v15-getup`: the robot settles 1 s, the policy runs until it is upright, then
+the walker takes over; up to 5 tries. Robot folder -> **Lay it down and let it get up** tries it from each position
+(API: `lay_down {"pose": "face_up"}`). The floor is firm by default, as that policy was trained; `--soft-floor` gives
+MuJoCo's default contacts. Simulation only: getting up loads the head with about 45 N and the arms with about 65 N, and
+a fall itself with about 200 N; do not run it on the robot yet.
+
+Without that policy, open-loop motions are used:
+
+`playground/getup/best-<pose>.npz` holds open-loop get-up motions found by
+`scripts/soccat_getup_search.py` (one per start pose: face_down, face_up, side, rump_sit; side is
+mirrored for the other side). After a fall the playground works out how the robot is lying, plays
+the matching motion, then hands back to the walking policy. It tries 3 times, then resets if "Reset if
+it stays down" is on. Only files with `ok = True` (or "force" in the name) are loaded. With no files
+the checkbox is disabled and falls reset as before. The motions were found in MuJoCo Warp and played
+here in CPU MuJoCo, so check they still work after copying them in.
+
+## Seeing through its eyes
+
+With "Objects known from: Its own eyes" (or `POST /perception {"mode":"eye"}`), the state and every
+behaviour use only what the head camera has seen, never the simulator's list. `perception.py`
+renders the eye camera with depth at 4 Hz and:
+1. turns depth into 3D points and drops the floor;
+2. keeps strongly coloured pixels and groups them into blobs per colour;
+3. picks the kind from the blob's height above the floor;
+4. places it in the world.
+
+Remembered objects keep their last position while out of view. An object that should be in view but
+isn't there for 3 looks is forgotten. When asked about a colour it hasn't seen, the agent looks
+around first.
+
+Measured with 6 props: 5 of 6 found in one look (the one behind it can't be seen); all 6 found with
+correct labels after one turn (`look_around`); position error 0.3–1.5 cm. In eye mode, walking to a
+cube and pushing it 0.3 m moved it 0.25 m. The robot can't see the floor closer than about 0.22 m,
+so after a push it backs off to look again before reporting.
+
+Limits:
+- detection is by colour and height only, so two props of the same kind and colour count as one;
+- the robot's own body isn't coloured, so it is ignored;
+- a real robot would need a trained detector; this is a stand-in that only uses the image.
+
+## Copying a person (arms and head)
+
+`mimic.py` follows a person on a camera with MediaPipe pose landmarks and turns their arms and head
+into shoulder pitch/roll, neck yaw and head pitch. It streams these to `/upper_pose`. The walking
+policy keeps the legs and balance; the playground slews the head and arms at 4 rad/s and hands them
+back 1 s after the stream stops. Turn on **Copy the person** in the viewer (or `POST /mimic`), then:
+
+```
+uv venv --python 3.12 ../../llm/mimic-venv
+uv pip install --python ../../llm/mimic-venv/bin/python mediapipe opencv-python-headless
+curl -L -o ../../llm/models/mimic/pose_landmarker_lite.task \
+  https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task
+../../llm/mimic-venv/bin/python -I playground/mimic.py --camera 0     # or --video clip.mp4, --image photo.jpg
+```
+
+Behaviour:
+- It mirrors by default (raise your right arm, it raises its left); `--no-mirror` copies side for side.
+- The first second with a face sets your level head pitch.
+
+What was checked:
+- Synthetic poses (arms down, forward, out, up, mixed) map to the right joints and signs.
+- On MediaPipe's test photo (arms straight out) it gave 74–76° of shoulder roll on both arms. The head
+  turn was too small (17° for a face in near-profile).
+- In the sim, holding arms up, out or back, a turned head, and waving all stayed upright standing
+  (≤ 5° tilt) and walking (≤ 15°). Arms posed slow walking slightly (0.18 vs 0.2 m/s). A head turned
+  80° stops forward walking.
+- Not yet tested with a live camera.
+
+It copies poses, not whole-body actions. Copying legs or steps would need a policy trained to track a
+retargeted reference (as the walker tracks its gait), which is research work.
+`set_arms_head` (MCP) / `POST /upper_pose {"pose": {...}, "hold": true}` sets gestures directly.
+
+## Voice
+
+`agent.py --voice` (typed text works too) records the microphone (pw-record or arecord) and transcribes it with
+whisper.cpp's `whisper-server` on :8082, which it starts itself. You need:
+- `../../llm/whisper.cpp` built: `cmake -B build && cmake --build build --target whisper-server`;
+- `models/ggml-base.en.bin`.
+
+The viewer sets the mode:
+- **Always listening**: energy-based speech detection cuts each utterance out of the stream.
+- **Hold to talk**: only what you say while holding the button.
+
+Transcripts go to the agent like typed text (logged as `human (voice)`).
 
 ## For the LLM
 
@@ -50,6 +162,8 @@ Then start the playground and ask Claude things like "walk to the red cube and p
 | `stop` | Cancel the behaviour and stand still. |
 | `switch_policy`, `list_policies` | Change or list the walking policy. |
 | `spawn_object`, `move_object`, `remove_object`, `clear_objects` | Manage props: cube, small_cube, big_box, ball; ids are `<kind>_<colour>`. |
+| `push_object` | Walk behind an object and push it a distance in a direction or to a point. |
+| `look_around`, `set_perception` | Turn in place to scan the room; switch between exact objects and "own eyes" objects. |
 | `push_robot`, `set_pusher`, `reset_robot`, `set_camera` | Shove the robot, place the pusher sphere, stand the robot back up, move the viewer camera. |
 
 The same API is plain HTTP + JSON for scripts. Some examples:
@@ -75,8 +189,9 @@ The full list of routes is in `api.py`.
 
 ## Known limits
 
-- The policies are velocity walkers only. They can't stand up after a fall (use reset), kick or pick
-  things up. They can push objects only by walking into them.
+- The policies are velocity walkers. Getting up uses open-loop motions (above), not a policy. The
+  robot can't kick or pick things up; it pushes objects by walking into them. 3 cm cubes slip
+  between the feet.
 - Heading drifts ~1°/s when walking open loop. `walk_to` and `go_to_object` correct for it.
 - The viewer draws a grid instead of the checkered floor (an mjviser choice). Spare props are parked
   30 m away, at x ≈ −30, y = 30.

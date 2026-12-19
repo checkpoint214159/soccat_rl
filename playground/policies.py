@@ -55,6 +55,10 @@ class OnnxVelocityPolicy:
         self.clock_period = None
         if self.obs_dim == 69:
             self.clock_period = clock_period or float(np.load(REF_GAIT)["period"])
+        # a combined walk-and-sit policy says which input its sit flag is (scripts/soccat_combine_walk_sit.py)
+        # (and, with the get-up learnt too, its get-up flag: scripts/soccat_combine_skills.py)
+        meta = self.sess.get_modelmeta().custom_metadata_map
+        self.sit_obs, self.getup_obs = (int(meta[k]) if meta.get(k) else None for k in ("sit_flag_obs", "getup_flag_obs"))
         self.description = description or (
             f"{self.obs_dim}-D ONNX velocity policy" + (" with gait clock" if self.clock_period else ""))
         self.limits = {k: tuple(v) for k, v in (limits or DEFAULT_LIMITS).items()}
@@ -64,7 +68,7 @@ class OnnxVelocityPolicy:
         self.last_action = np.zeros(16, dtype=np.float32)
         self.phase = 0.0
 
-    def act(self, s: Signals, cmd: np.ndarray) -> np.ndarray:
+    def act(self, s: Signals, cmd: np.ndarray, sit: bool = False, getup: bool = False) -> np.ndarray:
         parts = [s.gyro, s.gravity, s.joint_pos, s.joint_vel, self.last_action,
                  np.asarray(cmd, dtype=np.float32), np.zeros(10, dtype=np.float32)]
         if self.clock_period:
@@ -72,6 +76,10 @@ class OnnxVelocityPolicy:
             parts.append(np.array([np.sin(a), np.cos(a)], dtype=np.float32))
             self.phase = (self.phase + s.dt / self.clock_period) % 1.0
         obs = np.concatenate(parts).astype(np.float32)[None]
+        if self.sit_obs is not None:
+            obs[0, self.sit_obs] = float(sit)
+        if self.getup_obs is not None:
+            obs[0, self.getup_obs] = float(getup)
         self.last_action = self.sess.run(None, {self.in_name: obs})[0][0].astype(np.float32)
         return self.last_action
 
@@ -103,7 +111,8 @@ class PolicyRegistry:
             for p in sorted(Path(d).glob("*.onnx")):
                 self.specs.setdefault(p.stem, {"name": p.stem, "onnx": str(p.resolve())})
         if self.default not in self.specs:
-            self.default = next(iter(self.specs), None)
+            # the default entry is missing (e.g. its ONNX path does not resolve): prefer a walking policy
+            self.default = next((n for n in self.specs if "walk" in n), next(iter(self.specs), None))
 
     def names(self) -> list[str]:
         return list(self.specs)

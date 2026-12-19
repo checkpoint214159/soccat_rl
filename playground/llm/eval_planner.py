@@ -20,7 +20,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from planner import SFT_SYSTEM, LlamaServerBackend, TransformersBackend  # noqa: E402
-from skills import ParseError, parse, scene_summary  # noqa: E402
+from skills import ParseError, check_plan, parse, scene_summary  # noqa: E402
 
 
 def synthetic_state(case: dict) -> dict:
@@ -76,6 +76,8 @@ def matches(steps, expected: list[str]) -> bool:
             continue
         if ea == ["*"]:
             continue
+        if any(x != "*" for x in ea[len(s.args):]):    # a distance was asked for but not given
+            return False
         for i, (g, x) in enumerate(zip(s.args, ea)):
             if x == "*":
                 continue
@@ -109,7 +111,7 @@ def main():
         ids = [o["id"] for o in st["objects"]]
         r = be.plan(scene, c["cmd"], ids)
         try:
-            steps = parse(r.text, ids)
+            steps = check_plan(c["cmd"], parse(r.text, ids))
             norm = normalise(steps, st)
             valid, ok, err = True, any(matches(steps, e) or matches(norm, e) for e in c["expect"]), ""
         except ParseError as e:

@@ -58,14 +58,52 @@ class ViserUI:
         with g.add_folder("Talk to the robot"):
             self.talk = g.add_text("Say", initial_value="")
             send = g.add_button("Send")
-            self.robot_says = g.add_markdown("_(start playground/llm/agent.py --listen)_")
+            self.robot_says = g.add_markdown("_(start playground/llm/agent.py --voice)_")
+            self.voice_dd = g.add_dropdown("Voice", ("Off", "Always listening", "Hold to talk"), initial_value="Off",
+                                           hint="microphone input (agent.py --voice transcribes it with whisper.cpp)")
+            self.hold_btn = g.add_button("Hold to talk", icon=None, visible=False)
+            self.voice_md = g.add_markdown("")
+
+            @self.voice_dd.on_update
+            def _(_):
+                mode = {"Off": "off", "Always listening": "listen", "Hold to talk": "hold"}[self.voice_dd.value]
+                sim.mic["mode"] = mode
+                self.hold_btn.visible = mode == "hold"
+
+            @self.hold_btn.on_hold(callback_hz=10.0)
+            def _(_):
+                sim.mic["hold_until"] = time.time() + 0.35   # released = no callback for 0.35 s
 
             @send.on_click
             def _(_):
                 if self.talk.value.strip():
-                    sim.inbox.append(self.talk.value.strip())
-                    sim.log(f'human: "{self.talk.value.strip()}"')
+                    sim.hear(self.talk.value)
                     self.talk.value = ""
+
+        with g.add_folder("Robot's view"):
+            self.percept_dd = g.add_dropdown("Objects known from", ("Simulator (exact)", "Its own eyes"),
+                                             initial_value="Simulator (exact)",
+                                             hint="own eyes: the LLM and behaviours only know objects the head "
+                                                  "camera has seen (colour + depth), where it last saw them")
+            look = g.add_button("Look around")
+            self.percept_md = g.add_markdown("")
+
+            @self.percept_dd.on_update
+            def _(_):
+                sim.perception_mode = "eye" if self.percept_dd.value == "Its own eyes" else "truth"
+                if sim.perception_mode == "truth":
+                    self.percept_md.content = ""
+
+            look.on_click(lambda _: self._try(lambda: sim.look_around(1.0)))
+
+            mimic = g.add_checkbox("Copy the person (arms + head)", initial_value=False,
+                                   hint="needs playground/mimic.py running with a camera (see README)")
+
+            @mimic.on_update
+            def _(_):
+                sim.mimic_on = mimic.value
+                if not mimic.value:
+                    sim.set_upper_pose(None)
 
         with g.add_folder("Policy"):
             self.policy_dd = g.add_dropdown("Policy", tuple(sim.registry.names()), initial_value=sim.policy.name)
@@ -84,6 +122,9 @@ class ViserUI:
             for s in self.sl.values():
                 s.on_update(lambda _: sim.set_command(self.sl["vx"].value, self.sl["vy"].value,
                                                      self.sl["wz"].value, source="gui"))
+            bs, bu = g.add_button("Sit (crouch)"), g.add_button("Stand up")
+            bs.on_click(lambda _: self._try(sim.sit))
+            bu.on_click(lambda _: self._try(sim.stand_up))
             b = g.add_button("Stop")
 
             @b.on_click
@@ -94,12 +135,15 @@ class ViserUI:
 
         with g.add_folder("Click on the floor does"):
             self.click_dd = g.add_dropdown("Action", tuple(CLICK_ACTIONS), initial_value=CLICK_ACTIONS[0])
-            self.kind_dd = g.add_dropdown("Object", tuple(OBJECT_KINDS), initial_value="cube")
+            self.kind_dd = g.add_dropdown("Object", tuple(OBJECT_KINDS), initial_value="big_crate")
 
         with g.add_folder("Objects"):
             b1, b2 = g.add_button("Spawn in front of robot"), g.add_button("Clear all objects")
             b1.on_click(lambda _: self._try(lambda: sim.spawn(self.kind_dd.value)))
             b2.on_click(lambda _: sim.clear_objects())
+            b3, b4 = g.add_button("Keep pushing the nearest"), g.add_button("Stop")
+            b3.on_click(lambda _: self._try(self._push_nearest))
+            b4.on_click(lambda _: sim.stop())
 
         with g.add_folder("Pusher sphere"):
             self.pusher_cb = g.add_checkbox("Enabled", initial_value=False)
@@ -128,7 +172,14 @@ class ViserUI:
             b1, b2 = g.add_button("Stand up here"), g.add_button("Reset to origin")
             b1.on_click(lambda _: sim.reset_robot())
             b2.on_click(lambda _: sim.reset_robot(0.0, 0.0, 0.0))
-            self.auto_cb = g.add_checkbox("Auto stand-up after a fall", initial_value=sim.auto_reset)
+            self.getup_cb = g.add_checkbox("Try to get up after a fall", initial_value=sim.auto_getup,
+                                           disabled=not (sim.getup_policy or sim.getup_routines.knots),
+                                           hint="trained get-up policy; up to 5 tries")
+            self.getup_cb.on_update(lambda _: setattr(sim, "auto_getup", self.getup_cb.value))
+            self.lay_dd = g.add_dropdown("Lay it down", ("face_down", "face_up", "left_side", "right_side", "rump_sit"))
+            g.add_button("Lay it down and let it get up").on_click(
+                lambda _: self._try(lambda: sim.lay_down(self.lay_dd.value)))
+            self.auto_cb = g.add_checkbox("Reset if it stays down", initial_value=sim.auto_reset)
             self.auto_cb.on_update(lambda _: setattr(sim, "auto_reset", self.auto_cb.value))
             self.push_n = g.add_slider("Push force (N)", min=1.0, max=20.0, step=0.5, initial_value=6.0)
             for lbl, fx, fy in (("Push from behind", 1, 0), ("Push from front", -1, 0),
@@ -213,6 +264,13 @@ class ViserUI:
                     c.camera.look_at = tuple(look_at)
         self.follow_cb.value = False   # an explicit camera move by the LLM shouldn't be dragged away
 
+    def _push_nearest(self):
+        objs = self.sim.state()["objects"]
+        if not objs:
+            raise RuntimeError("no object to push: spawn one first (or look around)")
+        near = min(objs, key=lambda o: o["relative_to_robot"]["distance_m"])
+        return self.sim.push_object(near["id"], distance=None)
+
     def note_api(self, route, body):
         t = time.strftime("%H:%M:%S")
         self.api_log = (self.api_log + [f"`{t}` **{route}** {body if body else ''}"])[-8:]
@@ -249,13 +307,22 @@ class ViserUI:
         r, c, b = st["robot"], st["command"], st["behaviour"]
         lines = [f"**t = {st['time_s']:.1f} s** · policy **{st['policy']['name']}**",
                  f"robot ({r['position'][0]:+.2f}, {r['position'][1]:+.2f}) m, yaw {r['yaw_deg']:+.0f}°"
-                 + (" · **FALLEN**" if r["fallen"] else ""),
+                 + (" · **FALLEN**" if r["fallen"] else "")
+                 + (f" · getting up ({r['getting_up']['pose'].replace('_', ' ')}, try {r['getting_up']['attempt']})"
+                    if r.get("getting_up") else ""),
                  f"speed fwd {r['velocity']['forward_mps']:+.2f} left {r['velocity']['left_mps']:+.2f} m/s, "
                  f"turn {r['velocity']['yaw_rate_radps']:+.2f} rad/s",
                  f"command ({c['vx']:+.2f}, {c['vy']:+.2f}, {c['wz']:+.2f}) from {c['source']}"]
         if b:
             lines.append(f"behaviour #{b['id']} {b['kind']}: {b['status']} {b['message']}")
         self.status.content = "  \n".join(lines)
+        if self.sim.perception_mode == "eye":
+            objs = st["objects"]
+            self.percept_md.content = ("Seen: " + ", ".join(f"{o['id']} ({o['relative_to_robot']['distance_m']:.2f} m, "
+                                                         f"{o['seen_s_ago']:.0f} s ago)" for o in objs)) if objs \
+                else "_nothing seen yet: look around_"
+        m = self.sim.mic
+        self.voice_md.content = "" if m["mode"] == "off" else f"Voice: _{m['status']}_"
         said = [e for e in st["recent_events"] if "robot says" in e or "agent:" in e]
         if said:
             self.robot_says.content = "  \n".join(said[-3:])
