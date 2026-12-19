@@ -15,6 +15,7 @@ every generated token costs real time.
     come         walk to the person
     sit          sit down (a low crouch) and stay down
     stand        stand up again
+    wave         wave hello
     say TEXT     say something short
     stop         stop and stand still
 """
@@ -27,13 +28,14 @@ import re
 import urllib.request
 from dataclasses import dataclass, field
 
-VERBS = {"move": 2, "turn": 1, "go": 1, "push": 2, "face": 1, "come": 0, "say": -1, "stop": 0, "sit": 0, "stand": 0}
+VERBS = {"move": 2, "turn": 1, "go": 1, "push": 2, "face": 1, "come": 0, "say": -1, "stop": 0, "sit": 0, "stand": 0, "wave": 0,
+         "scan": 0, "home": 0}   # scan, home: only free play uses them
 MAX_MOVE_M, MAX_PUSH_M, MAX_TURN_DEG = 2.0, 3.0, 720.0
 
 # GBNF for llama.cpp (constrains the output to valid lines; object names are checked after parsing)
 GRAMMAR = r'''
 root   ::= line ("\n" line){0,7} "\n"?
-line   ::= move | turn | go | push | face | come | sit | stand | say | stop
+line   ::= move | turn | go | push | face | come | sit | stand | wave | say | stop
 move   ::= "move " ("forward" | "back" | "left" | "right") " " num
 turn   ::= "turn " ("left" | "right") " " num
 go     ::= "go " name
@@ -42,6 +44,7 @@ face   ::= "face " name
 come   ::= "come"
 sit    ::= "sit"
 stand  ::= "stand"
+wave   ::= "wave"
 say    ::= "say " [^\n]{1,80}
 stop   ::= "stop"
 num    ::= [0-9]{1,3} ("." [0-9]{1,2})?
@@ -149,9 +152,16 @@ PUSH_RE = re.compile(r"\b(push\w*|shov\w*|kick\w*|nudg\w*)\b", re.I)
 KEEP_RE = re.compile(r"\b(keep|continue|carry on|until|don'?t stop|non-?stop|forever)\b", re.I)
 
 
+# "... and don't stop": if it falls, get up and carry on with the action
+DONT_STOP_RE = re.compile(r"\b((don'?t|do not|never|without) (stop|give up|quit|stopping|giving up)|non-?stop|no matter what|"
+                          r"(even )?if you (fall|trip)|keep (going|trying))\b", re.I)
+
+
 def check_plan(utterance: str, steps: list[Step]) -> list[Step]:
     """Repair two slips small models make with "push": only walking up to the object, and copying the previous
     distance when asked to keep pushing."""
+    if DONT_STOP_RE.search(utterance) and len(steps) > 1 and steps[-1].verb == "stop":
+        steps = steps[:-1]                                   # "don't stop" misread as "stop"
     if not PUSH_RE.search(utterance) or STOP_PUSH_RE.search(utterance):
         return steps
     if not any(s.verb == "push" for s in steps):
@@ -250,26 +260,32 @@ class PlaygroundExecutor:
         cam, rob = st["camera"]["position"], st["robot"]["position"]
         return cam[0], cam[1], rob[0], rob[1]
 
-    def run(self, steps: list[Step], log=print, stops: int | None = None) -> tuple[bool, list[str]]:
-        notes = []
+    def run(self, steps: list[Step], log=print, stops: int | None = None,
+            dont_stop: bool = False) -> tuple[bool, list[str]]:
+        notes, post = [], self._call
+
+        def call(method, path, body=None, timeout=120):
+            return post(method, path, {**body, "dont_stop": True} if dont_stop and body else body,
+                        600 if dont_stop else timeout)
+
         for i, s in enumerate(steps):
             v, a = s.verb, s.args
             if stops is not None and self.state().get("stops", stops) != stops:   # told to stop since the plan was made
                 notes.append(f"{s}: cancelled: stop")
                 return False, notes
             if v == "move":
-                res = self._call("POST", "/walk_to", {"x": a[0], "y": a[1], "frame": "robot", "wait": True})
+                res = call("POST", "/walk_to", {"x": a[0], "y": a[1], "frame": "robot", "wait": True, "timeout": 300 if dont_stop else 60})
             elif v == "turn":
-                res = self._call("POST", "/turn", {"heading_deg": a[0], "relative": True, "wait": True})
+                res = call("POST", "/turn", {"heading_deg": a[0], "relative": True, "wait": True, "timeout": 300 if dont_stop else 60})
             elif v == "go":
-                res = self._call("POST", "/go_to_object", {"id": a[0], "wait": True})
+                res = call("POST", "/go_to_object", {"id": a[0], "wait": True, "timeout": 300 if dont_stop else 60})
             elif v == "push":
                 # closed-loop push straight away from the robot (sim PushObject behaviour)
                 # without a distance it goes on until "stop"; if more steps follow, half a metre
                 if len(a) < 2 and i == len(steps) - 1:
-                    res = self._call("POST", "/push_object", {"id": a[0], "until_stopped": True})
+                    res = call("POST", "/push_object", {"id": a[0], "until_stopped": True})
                 else:
-                    res = self._call("POST", "/push_object", {"id": a[0], "distance": a[1] if len(a) > 1 else 0.5,
+                    res = call("POST", "/push_object", {"id": a[0], "distance": a[1] if len(a) > 1 else 0.5,
                                                               "wait": True, "timeout": 240}, timeout=260)
             elif v == "face":
                 st = self.state()
@@ -277,21 +293,27 @@ class PlaygroundExecutor:
                     rel = st["camera"]["camera_relative_to_robot"]
                 else:
                     rel = next(o["relative_to_robot"] for o in st["objects"] if o["id"] == a[0])
-                res = self._call("POST", "/turn", {"heading_deg": rel["bearing_deg"], "relative": True,
-                                                   "wait": True})
+                res = call("POST", "/turn", {"heading_deg": rel["bearing_deg"], "relative": True,
+                                                   "wait": True, "timeout": 300 if dont_stop else 60})
             elif v == "come":
                 px, py, rx, ry = self._person_xy()
                 d = math.hypot(px - rx, py - ry)
                 k = max(0.0, (d - 0.3) / d) if d > 0 else 0.0   # stop 30 cm short of the person
-                res = self._call("POST", "/walk_to", {"x": rx + k * (px - rx), "y": ry + k * (py - ry),
+                res = call("POST", "/walk_to", {"x": rx + k * (px - rx), "y": ry + k * (py - ry),
                                                       "heading_deg": math.degrees(math.atan2(py - ry, px - rx)),
-                                                      "wait": True})
+                                                      "wait": True, "timeout": 300 if dont_stop else 60})
             elif v in ("sit", "stand"):
-                res = self._call("POST", "/sit" if v == "sit" else "/stand_up", {"wait": True, "timeout": 20})
+                res = call("POST", "/sit" if v == "sit" else "/stand_up", {"wait": True, "timeout": 20})
+            elif v == "wave":
+                res = call("POST", "/wave", {"wait": True, "timeout": 15})
+            elif v == "scan":
+                res = call("POST", "/look_around", {"turns": 1.0, "wait": True, "timeout": 40})
+            elif v == "home":
+                res = call("POST", "/walk_to", {"x": 0.0, "y": 0.0, "wait": True, "timeout": 60})
             elif v == "say":
-                res = self._call("POST", "/say", {"text": a[0]})
+                res = call("POST", "/say", {"text": a[0]})
             elif v == "stop":
-                res = self._call("POST", "/stop", {})
+                res = call("POST", "/stop", {})
                 stops = self.state().get("stops") if stops is not None else None   # this one was planned
             ok, msg = self._ok(res)
             log(f"  {'ok ' if ok else 'FAIL'} {s}{(' -> ' + msg) if msg else ''}")

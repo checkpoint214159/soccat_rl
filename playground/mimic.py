@@ -62,6 +62,15 @@ def head_angles(w: np.ndarray, B: np.ndarray) -> tuple[float, float]:
     return yaw, pitch
 
 
+def facing_camera(w: np.ndarray, vis: np.ndarray, max_deg: float = 22.0) -> bool:
+    """Is the face turned to the camera? Nose against the mid-ear point, in the camera's frame (x right, y down, z away).
+    Head direction, not the eyes: good enough for "someone is looking at me"."""
+    if min(vis[i] for i in (NOSE, L_EAR, R_EAR)) < 0.5:
+        return False
+    v = w[NOSE] - (w[L_EAR] + w[R_EAR]) / 2
+    return bool(-v[2] > 0 and abs(math.degrees(math.atan2(v[0], -v[2]))) < max_deg)
+
+
 def pose_from_landmarks(w: np.ndarray, vis: np.ndarray, mirror: bool = True, prev: dict | None = None,
                         head_zero: float = 0.35) -> dict:
     """Robot joint targets from 33 world landmarks (+ visibility). Arms the camera does not see well keep
@@ -126,6 +135,7 @@ def main():
     ap.add_argument("--model", type=Path, default=DEFAULT_MODEL)
     ap.add_argument("--no-mirror", action="store_true")
     ap.add_argument("--hz", type=float, default=15.0)
+    ap.add_argument("--no-watch", action="store_true", help="do not report whether someone is looking at the camera")
     ap.add_argument("--always", action="store_true", help="send even when 'Copy the person' is off")
     a = ap.parse_args()
     import cv2
@@ -135,7 +145,8 @@ def main():
         if bgr is None:
             raise SystemExit(f"cannot read {a.image}")
         w, vis = Detector(a.model, video=False)(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
-        print("no person found" if w is None else
+        print("no person found" if w is None else f"facing the camera: {facing_camera(w, vis)}")
+        print("" if w is None else
               json.dumps({k: round(v, 2) for k, v in pose_from_landmarks(w, vis, not a.no_mirror).items()}))
         return
 
@@ -144,7 +155,7 @@ def main():
         raise SystemExit("cannot open the camera / video")
     det, prev, smooth = Detector(a.model, video=True), None, {}
     calib: list[float] = []    # the first 15 frames with a face: the person's level head = head pitch 0
-    t0, n, last_check, enabled = time.time(), 0, 0.0, a.always
+    t0, n, last_check, last_look, enabled = time.time(), 0, 0.0, 0.0, a.always
     print(f"mimic: streaming to {a.api} (enable 'Copy the person' in the viewer); ctrl-c to stop", flush=True)
     try:
         while True:
@@ -158,6 +169,13 @@ def main():
                 except OSError:
                     enabled = False
                 last_check = tick
+            if not enabled and not a.no_watch and tick - last_look > 0.25:   # is somebody looking? (the robot waves)
+                last_look = tick
+                w, vis = det(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), int((tick - t0) * 1000))
+                try:
+                    _post(a.api, "/person", {"looking": w is not None and facing_camera(w, vis)})
+                except OSError:
+                    pass
             if enabled:
                 w, vis = det(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), int((tick - t0) * 1000))
                 if w is not None and len(calib) < 15:

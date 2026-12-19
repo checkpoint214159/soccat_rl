@@ -28,6 +28,7 @@ from policies import PolicyRegistry, Signals
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import servos  # noqa: E402
 import infer_policy as ip  # noqa: E402  (BAM actuator + command delay, as in training)
 from mjlab_microduck.robot.specs import get_spec  # noqa: E402
 
@@ -69,6 +70,8 @@ OBJECT_KINDS = {
 PROP_FRICTION = 0.35   # cardboard / plastic on a smooth floor (priority 1, so the floor's 1.0 does not win)
 # The walker stands still on a zero-ish command: measured 0.09 m/s -> 0, 0.12 -> 0.14; behaviours never ask for less.
 MIN_SPEED, MIN_TURN = 0.11, 0.3
+GREET_LOOK_S, GREET_AWAY_S, GREET_EVERY_S = 2.5, 2.0, 20.0   # look this long -> wave; look away this long to get another
+FALLS_MAX, FALLS_WINDOW_S = 5, 60.0   # "don't stop" gives up after this many falls in a row
 STOP_RE = re.compile(r"^\W*(?:(?:ok|okay|hey|please|now|no|robot|cat)\W+)*(?:stop|halt|freeze|whoa|enough|that'?s enough)\b", re.I)
 
 
@@ -90,6 +93,10 @@ class Behavior:
         self.id, self.kind, self.params = next(self._ids), kind, params
         self.status, self.message = "running", ""
         self.t0, self.timeout = None, timeout
+        self.dont_stop, self.falls = False, []     # carry on after a fall; times of the falls so far
+
+    def interrupted(self):
+        """The robot fell and this action will go on once it is up again."""
 
     def finish(self, status: str, message: str = ""):
         self.status, self.message = status, message
@@ -147,6 +154,9 @@ class WalkTo(Behavior):
         wz = float(np.clip(1.5 * bearing, -0.6, 0.6)) if dist > 0.15 else 0.0
         return np.array([vx, vy, wz], np.float32)
 
+    def interrupted(self):
+        self.arrived = False                                 # the fall may have moved it: walk back first
+
 
 class TurnTo(Behavior):
     def __init__(self, heading, params):
@@ -159,6 +169,30 @@ class TurnTo(Behavior):
             self.finish("done", f"heading error {math.degrees(e):+.0f} deg")
             return np.zeros(3, np.float32)
         return np.array([0, 0, np.clip(2.0 * e, -0.8, 0.8)], np.float32)
+
+
+class Wave(Behavior):
+    """Wave with one arm, standing or sitting. A fixed arm motion: the policy keeps the legs and the balance."""
+
+    SECONDS, UP_S = 4.4, 1.2      # s in all; s to raise the arm (and to lower it)
+
+    def __init__(self, arm: str = "right"):
+        if arm not in ("left", "right"):
+            raise KeyError(f"unknown arm {arm!r}; use left or right")
+        super().__init__("wave", {"arm": arm}, timeout=10.0)
+        self.arm = arm
+
+    def command(self, sim):
+        if float(sim.data.time) - self.t0 > self.SECONDS:
+            self.finish("done", "waved")
+        return np.zeros(3, np.float32)
+
+    def pose(self, now: float) -> dict:
+        t = now - (self.t0 if self.t0 is not None else now)
+        up = min(max(min(t, self.SECONDS - t) / self.UP_S, 0.0), 1.0)
+        up = up * up * (3 - 2 * up)
+        swing = 0.35 * math.sin(2 * math.pi * 1.3 * (t - self.UP_S)) if self.UP_S < t < self.SECONDS - self.UP_S else 0.0
+        return {f"{self.arm}_shoulder_pitch": 2.3 * up, f"{self.arm}_shoulder_roll": 0.45 * up + swing}
 
 
 class Posture(Behavior):
@@ -393,7 +427,8 @@ class GetUpRoutines:
 class SimCore:
     def __init__(self, registry: PolicyRegistry, policy: str | None = None, plastic_gears=False,
                  vin=7.4, mass_kg=None, seed=0, robot: str = DEFAULT_ROBOT,
-                 firm_floor: bool = False):
+                 firm_floor: bool = False, servo: str = "xl330", servo_kp: float | None = None):
+        self.servo, self.servo_kp = servo, servo_kp
         self.registry = registry
         self.spec = get_spec(robot)
         # servo gears: the model's training default (v1.4 metal hips/knees, v1.5 all plastic) unless forced
@@ -419,6 +454,10 @@ class SimCore:
         self.auto_getup = bool(self.getup_policy or self.getup_routines.knots)   # try to get up after a fall (else wait for reset)
         self.getup: dict | None = None
         self.fallen, self.fallen_since = False, None
+        self.greet, self.gaze = True, (False, 0.0)     # wave at someone who looks; (looking, when) from a real camera
+        self.looked_s, self._away_s, self._greeted, self._greet_t, self._gaze_t = 0.0, 0.0, False, -1e9, 0.0
+        self.free_play = False                         # the agent picks its own actions while nobody asks for anything
+        self.dont_stop, self._drive_on = False, None   # carry on with any action after a fall (per action: b.dont_stop)
         self.push_force, self.push_until = np.zeros(3), -1.0
         self.pusher_enabled = False
         self.camera = {"position": [0.8, -0.8, 0.5], "look_at": [0.0, 0.0, 0.1], "up": [0, 0, 1],
@@ -493,6 +532,13 @@ class SimCore:
                     self.slots[oid] = {"id": oid, "kind": kind, "color": cname, "park": np.array(pos)}
 
         bam_model = ip.load_bam_model(SPEC.kp_fw, vin, ip.BAM_MAX_CURRENT)   # the model's trained P gain
+        if self.servo != "xl330":
+            bam_model = servos.load(self.servo, vin, self.servo_kp, like=bam_model)
+            plastic = True                                  # one motor model on every joint
+            mass_kg = mass_kg or float(base.body_subtreemass[base.body("trunk_base").id]
+                                       + base.nu * (servos.HD1910_KG - servos.XL330_KG))
+        self.servo_kp, self.servo_stall = float(bam_model.actuator.kp), servos.stall(bam_model)
+        self.servo_stiffness = servos.stiffness(bam_model)
         self.model, self.data, self.bam, _ = ip.load_mujoco_with_bam(
             str(SCENE), bam_model, PHYS_DT / self.substeps, VIN_SAG, ip.BAM_VIN_MIN,
             per_joint_motors=() if plastic else ip.BAM_PER_JOINT_MOTORS, edit_spec=edit)
@@ -559,8 +605,10 @@ class SimCore:
         """One 50 Hz control step (call with the lock held)."""
         d = self.data
         now = float(d.time)
+        if now - self._gaze_t >= 0.1 or now < self._gaze_t:
+            self._greet_step(now)
         b = self.behavior
-        if self.posture == "sit" and not self.fallen and (b.kind not in ("sit", "stand_up") if b else self.cmd.any()):
+        if self.posture == "sit" and not self.fallen and (b.kind not in ("sit", "stand_up", "wave") if b else self.cmd.any()):
             self.set_posture("standing_up")     # asked to go somewhere: stand up first
         waits = self.posture == "standing_up" and b is not None and b.kind != "stand_up"
         if b is not None and not self.fallen and not waits:
@@ -626,13 +674,27 @@ class SimCore:
         if down and not self.fallen:
             self.fallen, self.fallen_since = True, float(d.time)
             self.posture = "stand"
+            drive = self.cmd.copy() if self.cmd_source == "gui" else None
             self.cmd[:] = 0
-            if isinstance(self.behavior, PushObject) and self.behavior.endless and self.auto_getup:
-                self.behavior.interrupted()
-            elif self.behavior is not None:
-                self.behavior.finish("failed", "robot fell")
-                self._end_behavior()
             self.log("robot fell over")
+            b, now = self.behavior, float(d.time)
+            if b is not None:
+                endless = isinstance(b, PushObject) and b.endless
+                b.falls = [t for t in b.falls if now - t < FALLS_WINDOW_S] + [now]
+                if not (b.dont_stop or self.dont_stop or endless) or not self.auto_getup or b.kind in ("sit", "stand_up"):
+                    b.finish("failed", "robot fell")
+                elif len(b.falls) >= FALLS_MAX:
+                    b.finish("failed", f"fell {FALLS_MAX} times within {FALLS_WINDOW_S:.0f} s")
+                if b.status == "running":
+                    b.interrupted()
+                    self.log(f"behaviour #{b.id} {b.kind}: will carry on once up")
+                else:
+                    self._end_behavior()
+            elif drive is not None and self.dont_stop and self.auto_getup:
+                self._drive_on = drive
+        if self.fallen and self.behavior is not None and getattr(self, "_getup_gave_up", False):
+            self.behavior.finish("failed", "robot fell and could not get up")
+            self._end_behavior()
         if self.fallen and self.auto_reset and self.getup is None and d.time - self.fallen_since > 2.0 \
                 and (not self.auto_getup or getattr(self, "_getup_gave_up", False)):
             self.reset_robot()
@@ -781,10 +843,13 @@ class SimCore:
             return {"pose": pose, "auto_getup": self.auto_getup}
 
     def _recovered(self, why: str):
+        b, drive, self._drive_on = self.behavior, self._drive_on, None
+        if b is not None and b.t0 is not None and b.falls:
+            b.t0 += float(self.data.time) - b.falls[-1]      # time on the floor does not count
         self.fallen, self.getup = False, None
         self._getup_attempt, self._getup_gave_up = 0, False
         self.policy.reset()
-        self.cmd[:] = 0
+        self.cmd[:] = 0 if drive is None else drive
         self.log(f"get-up: {why}; walking policy back in control")
 
     def _apply_upper(self, target: np.ndarray, now: float) -> np.ndarray:
@@ -792,6 +857,8 @@ class SimCore:
         idx = list(self.upper_idx.values())
         b = self.behavior
         wanted = dict(PUSH_ARMS) if isinstance(b, PushObject) and b.phase == "push" and b.half >= 0.05 else {}
+        if isinstance(b, Wave):
+            wanted = b.pose(now)
         if self.upper_goal and (self.upper_expires <= 0 or time.time() < self.upper_expires):
             wanted.update(self.upper_goal)      # a gesture / mimic asked for from outside wins
         active = bool(wanted)
@@ -839,6 +906,35 @@ class SimCore:
         self.posture, self.posture_t = posture, float(self.data.time)
         if posture == "sit":
             self.cmd[:] = 0
+
+    def wave(self, arm: str = "right") -> dict:
+        return self._start(Wave(arm))
+
+    # -- somebody is looking ---------------------------------------------------------------------
+    def person_looking(self) -> bool:
+        """Is the person looking at the robot's face? From a camera (playground/mimic.py reports it) when one is running,
+        else from the viewer: robot near the middle of the screen, seen from its front, less than 2 m away."""
+        if time.time() - self.gaze[1] < 1.5:
+            return self.gaze[0]
+        if self.camera["source"] == "default":
+            return False
+        c = self.camera_info()
+        s = c["robot_on_screen"]
+        return bool(s and abs(s["x"]) < 0.4 and abs(s["y"]) < 0.4 and c["distance_to_robot_m"] < 2.0
+                    and abs(c["camera_relative_to_robot"]["bearing_deg"]) < 50)
+
+    def _greet_step(self, now: float):
+        """Wave at someone who has been looking for a few seconds; once per look, and not again for a while."""
+        looking = self.person_looking()
+        dt, self._gaze_t = now - self._gaze_t, now
+        self.looked_s = self.looked_s + dt if looking else 0.0
+        self._away_s = 0.0 if looking else self._away_s + dt
+        self._greeted &= self._away_s < GREET_AWAY_S
+        if (self.greet and not self._greeted and self.looked_s > GREET_LOOK_S and now - self._greet_t > GREET_EVERY_S
+                and self.behavior is None and not self.fallen and not self.cmd.any()):
+            self._greeted, self._greet_t = True, now
+            self.log("someone is looking at me: waving")
+            self._start(Wave())
 
     def sit(self) -> dict:
         return self._start(Posture(True))
@@ -919,11 +1015,13 @@ class SimCore:
 
     def stop(self) -> dict:
         self.stops += 1
+        self.free_play = False
         with self.lock:
             if self.behavior is not None:
                 self.behavior.finish("cancelled", "stop")
                 self._end_behavior()
             self.cmd[:] = 0
+            self._drive_on = None
             self.cmd_source = "stop"
         return {"stopped": True}
 
@@ -1231,7 +1329,7 @@ class SimCore:
                           and not getattr(self, "_getup_gave_up", False) else None,
                           "tilt_deg": round(math.degrees(math.acos(np.clip(R[2, 2], -1, 1))), 1),
                           "mass_kg": round(self.robot_mass, 3),
-                          "servos": "all plastic gears" if self.plastic_gears else "metal-gear hips/knees"},
+                          "servos": f"{self.servo}, P {self.servo_kp:g}" if self.servo != "xl330" else "all plastic gears" if self.plastic_gears else "metal-gear hips/knees"},
                 "command": {"vx": round(float(self.cmd[0]), 3), "vy": round(float(self.cmd[1]), 3),
                             "wz": round(float(self.cmd[2]), 3), "source": self.cmd_source},
                 "behaviour": b.info(float(d.time)) if b else None,
@@ -1239,7 +1337,8 @@ class SimCore:
                 "pusher": {"enabled": self.pusher_enabled,
                            "position": [round(float(v), 3) for v in d.mocap_pos[self.pusher_mocap]]},
                 "objects": self._objects_info(),
-                "perception": self.perception_mode,
+                "perception": self.perception_mode, "free_play": self.free_play,
+                "person_looking_s": round(self.looked_s, 1),
                 "camera": self.camera_info(),
                 "recent_events": [f"t={t}: {e}" for t, e in list(self.events)[-8:]],
             }

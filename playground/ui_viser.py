@@ -58,6 +58,9 @@ class ViserUI:
         with g.add_folder("Talk to the robot"):
             self.talk = g.add_text("Say", initial_value="")
             send = g.add_button("Send")
+            self.play_cb = g.add_checkbox("Free play: do your own thing", initial_value=False,
+                                          hint="the language model picks what to do next (needs agent.py); Stop ends it")
+            self.play_cb.on_update(lambda _: setattr(sim, "free_play", self.play_cb.value))
             self.robot_says = g.add_markdown("_(start playground/llm/agent.py --voice)_")
             self.voice_dd = g.add_dropdown("Voice", ("Off", "Always listening", "Hold to talk"), initial_value="Off",
                                            hint="microphone input (agent.py --voice transcribes it with whisper.cpp)")
@@ -176,6 +179,13 @@ class ViserUI:
                                            disabled=not (sim.getup_policy or sim.getup_routines.knots),
                                            hint="trained get-up policy; up to 5 tries")
             self.getup_cb.on_update(lambda _: setattr(sim, "auto_getup", self.getup_cb.value))
+            g.add_button("Wave").on_click(lambda _: self._try(lambda: sim.wave()))
+            self.greet_cb = g.add_checkbox("Wave when someone looks at it", initial_value=sim.greet,
+                                           hint="look at its face from the front, within 2 m, for a few seconds")
+            self.greet_cb.on_update(lambda _: setattr(sim, "greet", self.greet_cb.value))
+            self.dont_cb = g.add_checkbox("Don't stop: carry on after a fall", initial_value=sim.dont_stop,
+                                          hint="finish any action after getting up; gives up after 5 falls in a minute")
+            self.dont_cb.on_update(lambda _: setattr(sim, "dont_stop", self.dont_cb.value))
             self.lay_dd = g.add_dropdown("Lay it down", ("face_down", "face_up", "left_side", "right_side", "rump_sit"))
             g.add_button("Lay it down and let it get up").on_click(
                 lambda _: self._try(lambda: sim.lay_down(self.lay_dd.value)))
@@ -327,4 +337,6 @@ class ViserUI:
         if said:
             self.robot_says.content = "  \n".join(said[-3:])
         ev = "  \n".join(st["recent_events"][-5:])
+        if self.play_cb.value != self.sim.free_play:          # switched by voice, the API or Stop
+            self.play_cb.value = self.sim.free_play
         self.activity.content = ("  \n".join(self.api_log) or "_no API calls yet_") + "\n\n---\n" + ev

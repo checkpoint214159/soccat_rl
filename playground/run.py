@@ -27,6 +27,10 @@ def main():
                     help="policy list (default: policies_v15.json for v1.5, policies.json for v1.4)")
     ap.add_argument("--policy-dir", action="append", default=[], help="also offer every *.onnx in this dir")
     ap.add_argument("--plastic-gears", action="store_true", help="all-plastic XL330 servos")
+    ap.add_argument("--servo", default="xl330", choices=["xl330", "hd1910-feetech", "hd1910-luwu"],
+                    help="motor model: XL330 (trained on) or one of two public fits of the Feetech HD-1910")
+    ap.add_argument("--servo-kp", type=float, default=None,
+                    help="HD-1910 firmware P (default: as stiff as the XL330 at its trained gain)")
     ap.add_argument("--mass-kg", type=float, default=None, help="scale the robot to this weight (e.g. 1.15 = hat)")
     ap.add_argument("--soft-floor", action="store_true",
                     help="MuJoCo's default foam-like contacts instead of the firm ones (half the physics cost)")
@@ -48,7 +52,7 @@ def main():
     if not reg.names():
         sys.exit("no policies found (check playground/policies.json paths or pass --policy-dir)")
     sim = SimCore(reg, args.policy, plastic_gears=args.plastic_gears, vin=args.vin, mass_kg=args.mass_kg,
-                  robot=args.robot, firm_floor=not args.soft_floor)
+                  robot=args.robot, firm_floor=not args.soft_floor, servo=args.servo, servo_kp=args.servo_kp)
     stop = threading.Event()
     threading.Thread(target=sim.run, args=(stop,), daemon=True).start()
     serve(sim, port=args.api_port)

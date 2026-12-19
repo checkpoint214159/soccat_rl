@@ -9,6 +9,7 @@ Errors come back as {"error": "..."} with status 400.
 from __future__ import annotations
 
 import json
+import time
 import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,6 +19,10 @@ from sim import SimCore
 
 
 def _waited(sim: SimCore, info: dict, body: dict) -> dict:
+    if body.get("dont_stop"):           # carry on after a fall
+        with sim.lock:
+            if sim.behavior is not None and sim.behavior.id == info["id"]:
+                sim.behavior.dont_stop = True
     if body.get("wait"):
         info = sim.wait(info["id"], timeout=float(body.get("timeout", 60)))
         st = sim.state()
@@ -70,8 +75,13 @@ ROUTES = {
     "wait": lambda s, b: s.wait(b.get("id"), float(b.get("timeout", 60))),
     "sit": lambda s, b: _waited(s, s.sit(), b),
     "stand_up": lambda s, b: _waited(s, s.stand_up(), b),
+    "wave": lambda s, b: _waited(s, s.wave(b.get("arm", "right")), b),
+    "greet": lambda s, b: {"greet": setattr(s, "greet", bool(b.get("enabled", True))) or s.greet},
+    "person": lambda s, b: {"looking": setattr(s, "gaze", (bool(b.get("looking")), time.time())) or s.gaze[0]},
+    "free_play": lambda s, b: {"free_play": setattr(s, "free_play", bool(b.get("enabled", True))) or s.free_play},
     "get_up": lambda s, b: s.get_up(),
     "lay_down": lambda s, b: s.lay_down(b.get("pose", "face_down")),
+    "dont_stop": lambda s, b: {"dont_stop": setattr(s, "dont_stop", bool(b.get("enabled", True))) or s.dont_stop},
     "auto_getup": lambda s, b: {"auto_getup": setattr(s, "auto_getup", bool(b.get("enabled", True))) or s.auto_getup},
     "reset": lambda s, b: s.reset_robot(b.get("x"), b.get("y"), b.get("yaw_deg")),
     "policy": lambda s, b: s.set_policy(b["name"]),

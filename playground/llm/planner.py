@@ -26,6 +26,7 @@ face OBJ   (turn toward an object, or "person")
 come       (walk to the person)
 sit        (sit down or crouch)
 stand      (stand up again)
+wave       (wave hello)
 say TEXT   (speak)
 stop       (stop moving)
 Use object names exactly as listed (nearest first). Only add commands that were asked for.
@@ -99,7 +100,7 @@ def program_regex(object_ids: list[str]) -> str:
     num = r"[0-9]{1,3}(?:\.[0-9]{1,2})?"
     line = (rf"(?:move (?:forward|back|left|right) {num}|turn (?:left|right) {num}|go (?:{names})"
             rf"|push (?:{names})(?: {num})?|face (?:{names})"
-            rf"|come|sit|stand|say [^\n]{{1,80}}|stop)")
+            rf"|come|sit|stand|wave|say [^\n]{{1,80}}|stop)")
     return rf"{line}(?:\n{line}){{0,7}}\n?"
 
 
