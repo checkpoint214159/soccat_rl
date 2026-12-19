@@ -71,6 +71,14 @@ it stays down" is on. Only files with `ok = True` (or "force" in the name) are l
 the checkbox is disabled and falls reset as before. The motions were found in MuJoCo Warp and played
 here in CPU MuJoCo, so check they still work after copying them in.
 
+## Waving, and free play
+
+- **Wave**: button, "wave" (text or voice), or `POST /wave`. A fixed arm motion, not trained; works standing and sitting.
+- **Wave when someone looks at it**: it waves after about 2.5 s of being looked at, once per look. "Someone" is the viewer's
+  camera (in front, within 2 m, robot near the middle of the screen), or a real camera while `mimic.py` runs.
+- **Free play**: tick the box or say "do your own thing". While nobody asks for anything, the language model picks the next
+  action from what is possible right now. Commands go first; "stop" ends it. Needs `agent.py`.
+
 ## Seeing through its eyes
 
 With "Objects known from: Its own eyes" (or `POST /perception {"mode":"eye"}`), the state and every

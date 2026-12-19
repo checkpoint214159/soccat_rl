@@ -105,6 +105,12 @@ def stand_up(wait: bool = True) -> dict:
 
 
 @mcp.tool()
+def wave(arm: str = "right", wait: bool = True) -> dict:
+    """Wave hello with the left or right arm (about 3 s), standing or sitting."""
+    return _call("POST", "/wave", {"arm": arm, "wait": wait, "timeout": 15})
+
+
+@mcp.tool()
 def push_object(object_id: str, distance: float = 0.2, direction_deg: float | None = None, frame: str = "robot",
                 to_x: float | None = None, to_y: float | None = None, until_stopped: bool = False,
                 dont_stop: bool = False, wait: bool = True, timeout: float = 120.0) -> dict:

@@ -70,6 +70,7 @@ OBJECT_KINDS = {
 PROP_FRICTION = 0.35   # cardboard / plastic on a smooth floor (priority 1, so the floor's 1.0 does not win)
 # The walker stands still on a zero-ish command: measured 0.09 m/s -> 0, 0.12 -> 0.14; behaviours never ask for less.
 MIN_SPEED, MIN_TURN = 0.11, 0.3
+GREET_LOOK_S, GREET_AWAY_S, GREET_EVERY_S = 2.5, 2.0, 20.0   # look this long -> wave; look away this long to get another
 FALLS_MAX, FALLS_WINDOW_S = 5, 60.0   # "don't stop" gives up after this many falls in a row
 STOP_RE = re.compile(r"^\W*(?:(?:ok|okay|hey|please|now|no|robot|cat)\W+)*(?:stop|halt|freeze|whoa|enough|that'?s enough)\b", re.I)
 
@@ -168,6 +169,30 @@ class TurnTo(Behavior):
             self.finish("done", f"heading error {math.degrees(e):+.0f} deg")
             return np.zeros(3, np.float32)
         return np.array([0, 0, np.clip(2.0 * e, -0.8, 0.8)], np.float32)
+
+
+class Wave(Behavior):
+    """Wave with one arm, standing or sitting. A fixed arm motion: the policy keeps the legs and the balance."""
+
+    SECONDS, UP_S = 4.4, 1.2      # s in all; s to raise the arm (and to lower it)
+
+    def __init__(self, arm: str = "right"):
+        if arm not in ("left", "right"):
+            raise KeyError(f"unknown arm {arm!r}; use left or right")
+        super().__init__("wave", {"arm": arm}, timeout=10.0)
+        self.arm = arm
+
+    def command(self, sim):
+        if float(sim.data.time) - self.t0 > self.SECONDS:
+            self.finish("done", "waved")
+        return np.zeros(3, np.float32)
+
+    def pose(self, now: float) -> dict:
+        t = now - (self.t0 if self.t0 is not None else now)
+        up = min(max(min(t, self.SECONDS - t) / self.UP_S, 0.0), 1.0)
+        up = up * up * (3 - 2 * up)
+        swing = 0.35 * math.sin(2 * math.pi * 1.3 * (t - self.UP_S)) if self.UP_S < t < self.SECONDS - self.UP_S else 0.0
+        return {f"{self.arm}_shoulder_pitch": 2.3 * up, f"{self.arm}_shoulder_roll": 0.45 * up + swing}
 
 
 class Posture(Behavior):
@@ -429,6 +454,9 @@ class SimCore:
         self.auto_getup = bool(self.getup_policy or self.getup_routines.knots)   # try to get up after a fall (else wait for reset)
         self.getup: dict | None = None
         self.fallen, self.fallen_since = False, None
+        self.greet, self.gaze = True, (False, 0.0)     # wave at someone who looks; (looking, when) from a real camera
+        self.looked_s, self._away_s, self._greeted, self._greet_t, self._gaze_t = 0.0, 0.0, False, -1e9, 0.0
+        self.free_play = False                         # the agent picks its own actions while nobody asks for anything
         self.dont_stop, self._drive_on = False, None   # carry on with any action after a fall (per action: b.dont_stop)
         self.push_force, self.push_until = np.zeros(3), -1.0
         self.pusher_enabled = False
@@ -577,8 +605,10 @@ class SimCore:
         """One 50 Hz control step (call with the lock held)."""
         d = self.data
         now = float(d.time)
+        if now - self._gaze_t >= 0.1 or now < self._gaze_t:
+            self._greet_step(now)
         b = self.behavior
-        if self.posture == "sit" and not self.fallen and (b.kind not in ("sit", "stand_up") if b else self.cmd.any()):
+        if self.posture == "sit" and not self.fallen and (b.kind not in ("sit", "stand_up", "wave") if b else self.cmd.any()):
             self.set_posture("standing_up")     # asked to go somewhere: stand up first
         waits = self.posture == "standing_up" and b is not None and b.kind != "stand_up"
         if b is not None and not self.fallen and not waits:
@@ -827,6 +857,8 @@ class SimCore:
         idx = list(self.upper_idx.values())
         b = self.behavior
         wanted = dict(PUSH_ARMS) if isinstance(b, PushObject) and b.phase == "push" and b.half >= 0.05 else {}
+        if isinstance(b, Wave):
+            wanted = b.pose(now)
         if self.upper_goal and (self.upper_expires <= 0 or time.time() < self.upper_expires):
             wanted.update(self.upper_goal)      # a gesture / mimic asked for from outside wins
         active = bool(wanted)
@@ -874,6 +906,35 @@ class SimCore:
         self.posture, self.posture_t = posture, float(self.data.time)
         if posture == "sit":
             self.cmd[:] = 0
+
+    def wave(self, arm: str = "right") -> dict:
+        return self._start(Wave(arm))
+
+    # -- somebody is looking ---------------------------------------------------------------------
+    def person_looking(self) -> bool:
+        """Is the person looking at the robot's face? From a camera (playground/mimic.py reports it) when one is running,
+        else from the viewer: robot near the middle of the screen, seen from its front, less than 2 m away."""
+        if time.time() - self.gaze[1] < 1.5:
+            return self.gaze[0]
+        if self.camera["source"] == "default":
+            return False
+        c = self.camera_info()
+        s = c["robot_on_screen"]
+        return bool(s and abs(s["x"]) < 0.4 and abs(s["y"]) < 0.4 and c["distance_to_robot_m"] < 2.0
+                    and abs(c["camera_relative_to_robot"]["bearing_deg"]) < 50)
+
+    def _greet_step(self, now: float):
+        """Wave at someone who has been looking for a few seconds; once per look, and not again for a while."""
+        looking = self.person_looking()
+        dt, self._gaze_t = now - self._gaze_t, now
+        self.looked_s = self.looked_s + dt if looking else 0.0
+        self._away_s = 0.0 if looking else self._away_s + dt
+        self._greeted &= self._away_s < GREET_AWAY_S
+        if (self.greet and not self._greeted and self.looked_s > GREET_LOOK_S and now - self._greet_t > GREET_EVERY_S
+                and self.behavior is None and not self.fallen and not self.cmd.any()):
+            self._greeted, self._greet_t = True, now
+            self.log("someone is looking at me: waving")
+            self._start(Wave())
 
     def sit(self) -> dict:
         return self._start(Posture(True))
@@ -954,6 +1015,7 @@ class SimCore:
 
     def stop(self) -> dict:
         self.stops += 1
+        self.free_play = False
         with self.lock:
             if self.behavior is not None:
                 self.behavior.finish("cancelled", "stop")
@@ -1275,7 +1337,8 @@ class SimCore:
                 "pusher": {"enabled": self.pusher_enabled,
                            "position": [round(float(v), 3) for v in d.mocap_pos[self.pusher_mocap]]},
                 "objects": self._objects_info(),
-                "perception": self.perception_mode,
+                "perception": self.perception_mode, "free_play": self.free_play,
+                "person_looking_s": round(self.looked_s, 1),
                 "camera": self.camera_info(),
                 "recent_events": [f"t={t}: {e}" for t, e in list(self.events)[-8:]],
             }

@@ -27,6 +27,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from free_play import FreePlay  # noqa: E402
 from planner import SFT_SYSTEM, LlamaServerBackend, TransformersBackend  # noqa: E402
 from skills import DONT_STOP_RE, ParseError, PlaygroundExecutor, check_plan, parse, scene_summary  # noqa: E402
 
@@ -37,6 +38,10 @@ MEMORY: dict = {}   # the previous command and its program, so "it" / "there" / 
 STOP_ONLY = re.compile(r"^\W*(?:(?:ok|okay|hey|please|now|no|robot|cat)\W+)*(?:stop|halt|freeze|whoa|enough|that'?s enough)"
                        r"(?:\W+(?:it|that|this|there|now|right|please|pushing|moving|walking|going|turning|the|robot|cat|"
                        r"crate|box|cube|ball|big|small|red|blue|green|yellow|purple|orange))*\W*$", re.I)
+
+
+FREE_PLAY = re.compile(r"\b(do (your|ur) own thing|free play|do (whatever|what|anything) you (want|like|feel like)|entertain yourself|"
+                       r"(go|you can) (and )?play|play (by|on) your(self| own)|have fun|go explore|explore on your own)\b", re.I)
 
 
 def handle(be, ex: PlaygroundExecutor, utterance: str, log=print) -> dict:
@@ -50,6 +55,11 @@ def handle(be, ex: PlaygroundExecutor, utterance: str, log=print) -> dict:
         ex._call("POST", "/say", {"text": "OK, I stopped."})
         log(f'> "{utterance}"  stopped')
         return {"ok": True, "plan": "stop"}
+    if FREE_PLAY.search(utterance) and not re.search(r"\b(don'?t|stop|no)\b", low):
+        ex._call("POST", "/free_play", {"enabled": True})
+        ex._call("POST", "/say", {"text": "Yay, play time! Say stop when I should stop."})
+        log(f'> "{utterance}"  free play on')
+        return {"ok": True, "plan": "free play"}
     stops = st.get("stops")
     # copying a person is a mode, not a plan: handled before the planner (playground/mimic.py does the work)
     if re.search(r"\b(stop|don'?t|quit)\b.*\b(copy|copying|mimic|mimicking|imitat\w*)\b", low):
@@ -172,11 +182,13 @@ def main():
             print(json.dumps(handle(be, ex, u)), flush=True)
         return
     if a.listen:
+        play = FreePlay(None if a.model else a.server, ex)
         while True:
             msg = ex._call("POST", "/inbox", {})
             if msg.get("text"):
                 handle(be, ex, msg["text"])
-            else:
+                play.human_spoke()
+            elif play.tick() is None:
                 time.sleep(0.2)
     while True:
         try:

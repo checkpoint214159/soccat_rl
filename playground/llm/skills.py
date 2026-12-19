@@ -15,6 +15,7 @@ every generated token costs real time.
     come         walk to the person
     sit          sit down (a low crouch) and stay down
     stand        stand up again
+    wave         wave hello
     say TEXT     say something short
     stop         stop and stand still
 """
@@ -27,13 +28,14 @@ import re
 import urllib.request
 from dataclasses import dataclass, field
 
-VERBS = {"move": 2, "turn": 1, "go": 1, "push": 2, "face": 1, "come": 0, "say": -1, "stop": 0, "sit": 0, "stand": 0}
+VERBS = {"move": 2, "turn": 1, "go": 1, "push": 2, "face": 1, "come": 0, "say": -1, "stop": 0, "sit": 0, "stand": 0, "wave": 0,
+         "scan": 0, "home": 0}   # scan, home: only free play uses them
 MAX_MOVE_M, MAX_PUSH_M, MAX_TURN_DEG = 2.0, 3.0, 720.0
 
 # GBNF for llama.cpp (constrains the output to valid lines; object names are checked after parsing)
 GRAMMAR = r'''
 root   ::= line ("\n" line){0,7} "\n"?
-line   ::= move | turn | go | push | face | come | sit | stand | say | stop
+line   ::= move | turn | go | push | face | come | sit | stand | wave | say | stop
 move   ::= "move " ("forward" | "back" | "left" | "right") " " num
 turn   ::= "turn " ("left" | "right") " " num
 go     ::= "go " name
@@ -42,6 +44,7 @@ face   ::= "face " name
 come   ::= "come"
 sit    ::= "sit"
 stand  ::= "stand"
+wave   ::= "wave"
 say    ::= "say " [^\n]{1,80}
 stop   ::= "stop"
 num    ::= [0-9]{1,3} ("." [0-9]{1,2})?
@@ -301,6 +304,12 @@ class PlaygroundExecutor:
                                                       "wait": True, "timeout": 300 if dont_stop else 60})
             elif v in ("sit", "stand"):
                 res = call("POST", "/sit" if v == "sit" else "/stand_up", {"wait": True, "timeout": 20})
+            elif v == "wave":
+                res = call("POST", "/wave", {"wait": True, "timeout": 15})
+            elif v == "scan":
+                res = call("POST", "/look_around", {"turns": 1.0, "wait": True, "timeout": 40})
+            elif v == "home":
+                res = call("POST", "/walk_to", {"x": 0.0, "y": 0.0, "wait": True, "timeout": 60})
             elif v == "say":
                 res = call("POST", "/say", {"text": a[0]})
             elif v == "stop":
