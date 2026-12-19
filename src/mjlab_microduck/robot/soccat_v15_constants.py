@@ -90,3 +90,68 @@ SOCCAT_V15_KP200_ROBOT_CFG = replace(
     articulation=replace(SOCCAT_V15_WALK_ROBOT_CFG.articulation,
                          actuators=(FrictionDRBamActuatorCfg(**{**_V15_BAM_KWARGS, "kp_fw": 200.0}),)),
 )
+
+
+# ---------------------------------------------------------------------------------------------
+# Ground-contact robot: for tasks where the body touches the floor (sit, get up). Modelled on
+# microduck's robot_groundcontact.xml (one convex mesh per outer part, ~10 geoms), with two layers
+# so the convex hulls never collide with each other where the real parts nest:
+# - Floor layer (contype 0, conaffinity 1): one convex hull per outer part (the visual mesh; MuJoCo
+#   collides a mesh as its convex hull, which is exact against a flat floor), the sole boxes and the tail.
+# - Self layer (contype 2, conaffinity 2): parts that really hit each other when the legs fold: the
+#   back shell's lower CoACD pieces, the belly plate and tabs, thighs, shins, ankle servos, feet and
+#   hip-yaw servos. Chosen from 1500 random joint configurations against the full 362-piece model:
+#   no false contacts at STAND, crouch_sit or rump_sit.
+# Thighs and feet are in both layers (contype 2, conaffinity 3). 78 colliding geoms, 42 of them the
+# tail's floor-only capsules (the full model has 362).
+# ---------------------------------------------------------------------------------------------
+_SIDES = ("L", "R")
+_FLOOR_ONLY = tuple(f"^{n}$" for n in ("FRONT", "BACK", "HEADSHELL", "ARML", "ARMR")) + tuple(
+    f"^leg_{s}_{p}$" for s in _SIDES for p in ("HAUNCH", "SPO"))
+_BOTH = tuple(f"^leg_{s}_{p}$" for s in _SIDES for p in ("THIGH", "FOOT"))
+_SELF_ONLY = (r"^(BPLATE|LTABL|LTABR)$", r"^BACK_(0|2|3|4|5|14)_collision$", r"^FRONT_(0|1|5|17)_collision$") + tuple(
+    f"^leg_{s}_{p}$" for s in _SIDES for p in ("SPI", "KS", "AS", "RS"))
+_GROUND_TYPE = {**{p: 0 for p in _FLOOR_ONLY + (_FEET, _TAIL)}, **{p: 2 for p in _BOTH + _SELF_ONLY}}
+_GROUND_AFF = {**{p: 1 for p in _FLOOR_ONLY + (_FEET, _TAIL)}, **{p: 3 for p in _BOTH}, **{p: 2 for p in _SELF_ONLY}}
+SOCCAT_V15_GROUND_COLLISION = CollisionCfg(
+    geom_names_expr=(_FEET, _TAIL) + _FLOOR_ONLY + _BOTH + _SELF_ONLY,
+    contype=_GROUND_TYPE,
+    conaffinity=_GROUND_AFF,
+    condim=3,
+    priority={_FEET: 1},
+    friction={_FEET: (1.0,), _TAIL: (0.5,), r".*": (0.8,)},
+)
+
+# STRICT: the ground set plus the pairs fast motions found missing (Rise-Firm reached 100% by swinging the thighs up to
+# 11 mm through the belly plate in 16-25% of steps; with the full 362-piece body it got up 0-60% of the time):
+# haunches and arms in the self layer, the hip brackets, the whole shell, and the tail against the body.
+_HAUNCH = tuple(f"^leg_{s}_HAUNCH$" for s in _SIDES) + ("^ARML$", "^ARMR$")
+_STRICT_SELF = tuple(rf"^leg_{s}_{p}(_\d+)?_collision$" for s in _SIDES for p in ("RBA", "TPI", "PS")) + (
+    r"^LIP[LR](_\d+)?_collision$", r"^S(_\d+)?_collision$", r"^(FRONT|BACK)_\d+_collision$")     # every shell piece, not only the lower ones
+_PLUG, _CABLE = r"^tail_plug\d+$", r"^tail\d_c\d+$"
+_S_FLOOR = tuple(p for p in _FLOOR_ONLY if p not in _HAUNCH)
+_S_BOTH, _S_SELF = _BOTH + _HAUNCH, _SELF_ONLY[:1] + _SELF_ONLY[3:] + _STRICT_SELF
+SOCCAT_V15_STRICT_COLLISION = CollisionCfg(
+    geom_names_expr=(_FEET, _CABLE, _PLUG) + _S_FLOOR + _S_BOTH + _S_SELF,
+    contype={**{p: 0 for p in _S_FLOOR + (_FEET, _CABLE, _PLUG)}, **{p: 2 for p in _S_BOTH + _S_SELF}},
+    conaffinity={**{p: 1 for p in _S_FLOOR + (_FEET,)}, **{p: 3 for p in _S_BOTH + (_CABLE, _PLUG)}, **{p: 2 for p in _S_SELF}},
+    condim=3,
+    priority={_FEET: 1},
+    friction={_FEET: (1.0,), _CABLE: (0.5,), _PLUG: (0.5,), r".*": (0.8,)},
+)
+
+SOCCAT_V15_GROUND_ROBOT_CFG = replace(SOCCAT_V15_WALK_ROBOT_CFG, collisions=(SOCCAT_V15_GROUND_COLLISION,))
+
+# Poses in policy joint order (joint_map.yaml): STAND and robot.yaml's two sit poses (legs; head and arms 0),
+# with the trunk height and pitch they settle at under BAM P400, 7.4 V, ground-contact model (measured
+# 2026-12-14, 5 s from rest; pitch > 0 = nose down):
+#   stand       z 116.8 mm, pitch  +6.4 deg  (feet)
+#   crouch_sit  z  93.5 mm, pitch +13   deg  (feet flat)
+#   rump_sit    z  61.3 mm, pitch -23   deg  (back shell + heels)
+SOCCAT_V15_POSES = {
+    "stand": (0.0, 0.0, -0.4579, -0.0049, 0.453, 0.0, 0.0, 0.4579, 0.0049, -0.453),
+    "crouch_sit": (0.0, 0.0, -0.0565, 0.7456, 0.8021, 0.0, 0.0, 0.0565, -0.7456, -0.8021),
+    "rump_sit": (0.0, 0.0, -1.5051, -0.0049, 0.8021, 0.0, 0.0, 1.5051, 0.0049, -0.8021),
+}
+SOCCAT_V15_POSE_Z = {"stand": 0.1168, "crouch_sit": 0.0935, "rump_sit": 0.0613}
+SOCCAT_V15_POSE_PITCH = {"stand": 0.11, "crouch_sit": 0.22, "rump_sit": -0.40}  # rad

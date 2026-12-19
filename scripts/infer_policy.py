@@ -67,7 +67,10 @@ def load_bam_model(kp_fw: float, vin: float, max_current):
     bam_model = load_model(motor_name=BAM_MOTOR_NAME, model=BAM_MODEL)
     bam_model.actuator.kp = kp_fw
     bam_model.actuator.vin = vin
-    bam_model.actuator.max_current = max_current if (max_current and max_current > 0) else None
+    # None keeps the servo model's own firmware limit (XL330: 1.75 A = 0.64 Nm), as in training. Overwriting it with
+    # None removed the limit and made every joint up to 50% stronger than the trained (and the real) servo.
+    if max_current and max_current > 0:
+        bam_model.actuator.max_current = max_current
     return bam_model
 
 
@@ -154,6 +157,8 @@ def load_mujoco_with_bam(xml_path: str, bam_model, timestep: float, vin_drop_gai
     data = mujoco.MjData(model)
     bam_ctrl = MujocoController(carrier, names, model, data,
                                 vin_drop_gain=vin_drop_gain, vin_min=vin_min)
+    # bam matches MuJoCo's friction rows (indexed by dof) against joint ids; with a free joint those differ by 5
+    bam_ctrl.joint_indexes = np.array(bam_ctrl.dof_indexes)
     print(f"BAM {BAM_MODEL} actuators on {len(names)} joints: "
           f"{bam_servos.describe(joint_names, motor_names)} | "
           f"vin={vin:.2f}V kp_fw={carrier.actuator.kp:.0f} "
