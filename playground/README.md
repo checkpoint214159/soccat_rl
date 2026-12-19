@@ -139,8 +139,10 @@ retargeted reference (as the walker tracks its gait), which is research work.
 
 `agent.py --voice` (typed text works too) records the microphone (pw-record or arecord) and transcribes it with
 whisper.cpp's `whisper-server` on :8082, which it starts itself. You need:
-- `../../llm/whisper.cpp` built: `cmake -B build && cmake --build build --target whisper-server`;
-- `models/ggml-base.en.bin`.
+- `whisper.cpp` in the `llm` folder next to the MicroSocCat checkout, built with the `whisper-server` target;
+- its `models/ggml-base.en.bin`.
+
+The commands are in MicroSocCat's `docs/setup.md`, "Playground". Linux only.
 
 The viewer sets the mode:
 - **Always listening**: energy-based speech detection cuts each utterance out of the stream.

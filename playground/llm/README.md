@@ -49,6 +49,7 @@ model runs on the CPU with llama.cpp.
 **Current model: Qwen3.5-2B Q4_0** (chosen 2026-12-12). The agent uses it by default and starts
 `llama-server` itself (4 threads, port 8081) if none is running. Paths default to
 `llm/{llama.cpp,models}` next to the MicroSocCat checkout; override with `SOCCAT_LLM_DIR` or `--gguf`.
+First-time setup (build llama.cpp, download the model): MicroSocCat's `docs/setup.md`, "Playground".
 
 ```
 uv run playground/run.py
