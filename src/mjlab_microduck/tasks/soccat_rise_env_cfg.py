@@ -5,7 +5,7 @@ searches. Static analysis (scripts/soccat_static_feasibility.py): with the trunk
 the feet whatever the arms do, so there is no slow path from the rump sit (61 mm) to the lowest holdable crouch
 (~75 mm). The rise needs forward momentum. StandUp never spawned that phase, and taxed body rotation.
 
-Kept from StandUp: robot, 67-D observations, actions, DR, goal rewards (so policies are interchangeable and
+Kept from StandUp: robot, 68-D observations, actions, DR, goal rewards (so policies are interchangeable and
 scripts/soccat_skills_eval.py applies). Changed:
 - Spawns: a bank of mid-rock states (rock_bank.npz) with forward pitch rate (reverse curriculum, as microduck's
   roulade), the settled rump sit, lying, crouch, stand.

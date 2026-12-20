@@ -19,12 +19,12 @@ robot forces:
   the posture command, instead of against vertical.
 
 Tasks (registered in tasks/__init__.py):
-- Mjlab-SitStand-Flat-SoCCat-V15-Crouch: posture flag 0 = stand, 1 = crouch sit (paws flat).
-- Mjlab-SitStand-Flat-SoCCat-V15-Rump: posture flag 0 = stand, 1 = rump sit (on the back shell and heels).
+- Mjlab-SitStand-Flat-SoCCat-V15-Crouch: sit flag 0 = stand, 1 = crouch sit (paws flat).
+- Mjlab-SitStand-Flat-SoCCat-V15-Rump: sit flag 0 = stand, 1 = rump sit (on the back shell and heels).
 - Mjlab-StandUp-Flat-SoCCat-V15: get up from face-down, face-up, the side or the crouch sit; hold the stand.
 
-Actor observation (67-D, as the SoCCat velocity task): IMU 6 + 3 x 16 joints + commands 13
-[twist 3 (posture flag in vx for sit), head_pose 4 (unused, tiny range), body_pose 6 (zero)].
+Actor observation: SoCCat's 68 inputs (soccat_commands.py). Sit/stand reads its flag from the `posture`
+block (microduck's reads it from the twist's vx); the get-up uses no command block.
 """
 
 from __future__ import annotations
@@ -44,6 +44,7 @@ from mjlab_microduck.robot.soccat_v15_constants import (
 from mjlab_microduck.tasks import mdp as microduck_mdp
 from mjlab_microduck.tasks import microduck_sitstand_env_cfg as md_sit
 from mjlab_microduck.tasks import microduck_standup_env_cfg as md_up
+from mjlab_microduck.tasks.soccat_commands import apply_soccat_commands, use_posture_command
 
 SC_LEGS = list(range(10))
 SC_REST = list(range(10, 16))  # neck_yaw, head_pitch, 4 arm joints: rest pose 0
@@ -123,6 +124,7 @@ def posture_stillness_pitched(env, command_name: str, sit_z: float, stand_z: flo
 # ---------------------------------------------------------------------------------------------------------
 def _soccatify(cfg) -> None:
     cfg.scene.entities = {"robot": SOCCAT_V15_GROUND_ROBOT_CFG}
+    apply_soccat_commands(cfg)
     for name in _DROP_REWARDS:
         cfg.rewards.pop(name, None)
     for name in _DROP_EVENTS:
@@ -160,26 +162,27 @@ def make_soccat_sitstand_env_cfg(sit_pose: str = "crouch_sit", play: bool = Fals
             p["sit_overrides"] = sit
         if "sit_z" in p:
             p["sit_z"], p["stand_z"] = sit_z, stand_z
-    cmd = cfg.commands["twist"]
+    use_posture_command(cfg)
+    cmd = cfg.commands["posture"]
     cmd.sit_z, cmd.stand_z = sit_z, stand_z
 
     # Uprightness against the slewed target pitch (see module docstring).
     old = cfg.rewards["posture_composite"]
     cfg.rewards["posture_composite"] = RewardTermCfg(
         func=posture_composite_pitched, weight=old.weight,
-        params={"command_name": "twist", "sit_overrides": sit, "joint_indices": SC_LEGS, "rest_indices": SC_REST,
+        params={"command_name": "posture", "sit_overrides": sit, "joint_indices": SC_LEGS, "rest_indices": SC_REST,
                 "sit_z": sit_z, "stand_z": stand_z, "stand_pitch": stand_p, "sit_pitch": sit_p,
                 "height_std": old.params["height_std"], "upright_std": old.params["upright_std"],
                 "pose_std": old.params["pose_std"], "rest_std": 0.40})
     old = cfg.rewards["posture_stillness"]
     cfg.rewards["posture_stillness"] = RewardTermCfg(
         func=posture_stillness_pitched, weight=old.weight,
-        params={**{k: v for k, v in old.params.items() if k != "command_name"}, "command_name": "twist",
+        params={**{k: v for k, v in old.params.items() if k != "command_name"}, "command_name": "posture",
                 "stand_pitch": stand_p, "sit_pitch": sit_p})
     old = cfg.rewards["upright_linear"]
     cfg.rewards["upright_linear"] = RewardTermCfg(
         func=posture_upright_linear, weight=old.weight,
-        params={"command_name": "twist", "stand_pitch": stand_p, "sit_pitch": sit_p})
+        params={"command_name": "posture", "stand_pitch": stand_p, "sit_pitch": sit_p})
 
     # Seated spawns: the sit pose's legs, upright trunk a little above the rest height (the rump sit tips
     # back onto the shell within ~0.5 s of the reset).
@@ -196,7 +199,7 @@ def make_soccat_sitstand_env_cfg(sit_pose: str = "crouch_sit", play: bool = Fals
 def make_soccat_standup_env_cfg(play: bool = False):
     """microduck's StandUp task on SoCCat: get up from face-down / face-up / side / crouch sit, hold the stand.
     microduck's spawn-mix curriculum (stand and sit first, face-down from iteration 600, face-up last) is the
-    built-in reverse curriculum; body-pose control is off (obs slot zero-padded)."""
+    built-in reverse curriculum; body-pose control is off (obs slot padded)."""
     saved = md_up.ENABLE_BODY_CONTROL
     md_up.ENABLE_BODY_CONTROL = False
     try:

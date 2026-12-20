@@ -6,12 +6,12 @@ training env), the BAM XL330 actuator with the training command delay (reused fr
 infer_policy.py), and the observation assembled by hand from sensors:
 
     base_ang_vel (imu gyro, 3) | projected_gravity (3) | joint_pos - STAND (16) | joint_vel (16)
-    | last_action (16) | command (13: twist 3, head 4 = 0, body 6 = 0) | [gait clock (2)]
+    | last_action (16) | twist (3) | head 2 = 0, sit flag 0, body 6 = 0 | gait clock (2)
 
-The gait clock is what a runtime has to add for the DeepMimic policies (69-D input):
+(docs/obs_contract.md). The gait clock is something the runtime makes up itself:
 phase += control_dt / period every 50 Hz step (wrapped to [0, 1)), observed as
 [sin 2*pi*phase, cos 2*pi*phase]. The period comes from the reference gait table (0.4 s).
-A 67-D policy runs without it.
+Older policies (67-D without the clock, 69-D with it, 4 head slots and no sit flag) still run as they are.
 
 Headless: scripted command segments, per-segment achieved velocity / falls / foot lift, optional
 video. Example:
@@ -31,7 +31,7 @@ import mujoco  # noqa: E402
 import onnxruntime as ort  # noqa: E402
 
 import infer_policy as ip  # noqa: E402  (BAM loader + command delay, the training actuator)
-from mjlab_microduck.robot.specs import ROBOT_CHOICES, get_spec, spec_for_onnx  # noqa: E402
+from mjlab_microduck.robot.specs import ROBOT_CHOICES, SOCCAT_LEGACY_OBS_LENS, get_spec, spec_for_onnx  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 REF_GAIT = ROOT / "src/mjlab_microduck/robot/soccat/ref_gait.npz"
@@ -67,7 +67,7 @@ def main():
     ap.add_argument("--segments", default="0,0,0:2 0.2,0,0:4 -0.2,0,0:3 0,0.15,0:3 0,0,0.8:3 0.2,0,0.5:3 0,0,0:2",
                     help='"vx,vy,wz:seconds ..." (default: stand, fwd, back, side, turn, curve, stand)')
     ap.add_argument("--clock-period", type=float, default=None,
-                    help="gait clock period (s); default: the reference gait's, used only for a 69-D policy")
+                    help="gait clock period (s); default: the reference gait's, not used for an old 67-D policy")
     ap.add_argument("--clock-phase0", type=float, default=0.0)
     ap.add_argument("--robot", choices=[r for r in ROBOT_CHOICES if r.startswith("soccat")], default=None,
                     help="SoCCat model (default: the ONNX's robot_model_version tag, else v1.4)")
@@ -84,10 +84,10 @@ def main():
     sess = ort.InferenceSession(args.onnx, providers=["CPUExecutionProvider"])
     in_name, out_name = sess.get_inputs()[0].name, sess.get_outputs()[0].name
     obs_dim = sess.get_inputs()[0].shape[-1]
-    if obs_dim not in (67, 69):
-        sys.exit(f"expected a 67-D or 69-D SoCCat policy, got {obs_dim}")
+    if obs_dim not in (get_spec("soccat").obs_len, *SOCCAT_LEGACY_OBS_LENS):
+        sys.exit(f"expected a {get_spec('soccat').obs_len}-D SoCCat policy (or an older 67-D / 69-D one), got {obs_dim}")
     clock = None
-    if obs_dim == 69:
+    if obs_dim != 67:
         period = args.clock_period or float(np.load(REF_GAIT)["period"])
         clock = GaitClock(period, args.clock_phase0)
     print(f"policy {args.onnx}: obs {obs_dim}-D, gait clock {'period %.3f s' % clock.period if clock else 'none'}")
@@ -137,7 +137,8 @@ def main():
         q = data.xquat[trunk]
         g = ip.PolicyInference.quat_rotate_inverse(None, q, np.array([0.0, 0.0, -1.0]))
         parts = [data.sensordata[gyro_adr:gyro_adr + 3], g, data.qpos[qadr] - default, data.qvel[dadr],
-                 last_action, cmd, np.zeros(10)]
+                 last_action, cmd]
+        parts.append(np.zeros(obs_dim - sum(map(len, parts)) - (2 if clock is not None else 0)))   # head, sit flag, body
         if clock is not None:
             parts.append(clock.obs())
         return np.concatenate(parts).astype(np.float32)[None]

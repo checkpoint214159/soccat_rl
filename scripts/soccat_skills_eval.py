@@ -77,14 +77,16 @@ def set_spawn(env, **params):
     env.event_manager.get_term_cfg("set_ground_state").params.update(params)
 
 
-def rollout(rig, policy, cmd_at, T, on_step=None, frames=None, every=2):
+def rollout(rig, policy, sit_at, T, on_step=None, frames=None, every=2):
+    """sit_at(t): the sit flag of every env at time t. The twist stays 0."""
     env, torch = rig.env, rig.torch
+    zero = torch.zeros(rig.N, 3, device=rig.dev)
     obs, _ = env.reset()
-    rig.set_commands(cmd_at(0.0))
+    rig.set_commands(zero, sit=sit_at(0.0))
     obs = rig.refresh_obs()
     for step in range(T):
         obs, *_ = env.step(policy(obs["actor"]))
-        rig.set_commands(cmd_at((step + 1) * rig.dt))
+        rig.set_commands(zero, sit=sit_at((step + 1) * rig.dt))
         if on_step is not None:
             on_step(step, rig.state())
         if frames is not None and step % every == 0:
@@ -106,11 +108,7 @@ def eval_sit(args, policy):
     task = SIT_TASK[args.pose]
 
     def cmd_fn(n, dev):
-        def cmd_at(t):
-            c = torch.zeros(n, 3, device=dev)
-            c[:, 0] = 1.0 if t_sit <= t < t_stand else 0.0
-            return c
-        return cmd_at
+        return lambda t: torch.full((n,), float(t_sit <= t < t_stand), device=dev)
 
     rig = ep.Rig(build(task, args.envs, args.device, args.seed, args.dr), {})
     set_spawn(rig.env, face_down_prob=0.0, face_up_prob=0.0, sitting_prob=0.0, standing_prob=1.0)
@@ -167,7 +165,7 @@ def eval_getup(args, policy):
     rig = ep.Rig(build(GETUP_TASK, args.envs, args.device, args.seed, args.dr), {})
     N, dt, dev = rig.N, rig.dt, rig.dev
     T = int(args.seconds / dt)
-    zero = lambda t: torch.zeros(N, 3, device=dev)  # noqa: E731
+    zero = lambda t: torch.zeros(N, device=dev)  # noqa: E731
     res = {}
     for name, params in GETUP_STARTS.items():
         set_spawn(rig.env, **params)
@@ -193,7 +191,7 @@ def eval_getup(args, policy):
     rig.env.close()
     if args.video:
         vr = ep.Rig(build(GETUP_TASK, 1, args.device, args.seed, args.dr, render=True), {})
-        z1 = lambda t: torch.zeros(1, 3, device=dev)  # noqa: E731
+        z1 = lambda t: torch.zeros(1, device=dev)  # noqa: E731
         for name, params in GETUP_STARTS.items():
             set_spawn(vr.env, **params)
             frames = []

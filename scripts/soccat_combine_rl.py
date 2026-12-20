@@ -8,6 +8,7 @@ get-up rewards are differences (rising pays, falling costs), plus a price per fa
 import math
 
 import torch
+from soccat_combine_walk_sit import SIT, TWIST
 
 GEAR_NM = 0.40
 
@@ -60,7 +61,7 @@ class Rl:
         return self.log_std.exp().clamp(*self.STD)
 
     def state(self, critic_obs, sobs, *known):
-        x = torch.cat([critic_obs, sobs[:, 54:63]] + [k.float().view(len(sobs), -1) for k in known], 1)
+        x = torch.cat([critic_obs, sobs[:, TWIST.start:SIT + 1]] + [k.float().view(len(sobs), -1) for k in known], 1)
         x = torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0).clamp(-100, 100)
         if self.critic is None:
             self.critic = Critic(x.shape[1]).to(self.dev)

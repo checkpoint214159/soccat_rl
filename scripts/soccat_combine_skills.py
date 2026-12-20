@@ -4,18 +4,18 @@ Extends soccat_combine_walk_sit.py (read that first) with the get-up. Difference
 - Env: the walker's, but on the strict-collision robot with firm contacts (as the get-up was trained), falls do not end
   the episode, and odd-numbered envs start lying (front, back, sides, rump) and restart soon after they are up.
   Even-numbered envs walk / sit and get a hard shove now and then, so the student also sees real falls.
-- Get-up flag in body_command[1] (obs column 62). The runtime sets it: lying still for a moment -> 1 until upright for
-  0.6 s. Between the fall and the flag the robot holds STAND (zero action), as in the playground; not trained on.
+- No get-up flag and no waiting after a fall (Microduck's velstand rule; docs/obs_contract.md has no such input). The get-up
+  policy labels every state tilted more than 35 deg (or slumped low) until the robot is back within 15 deg; the network keeps
+  its walking command and has to tell from its own sensors.
 - --push-practice: some walking spells go against a drag force (a pushed crate), half of them with the arms held out as
   the playground does. Without it the first run (seed 1) walked up to a crate, leaned on it and froze.
-- --no-flag: no get-up flag and no waiting after a fall (Microduck's velstand rule). The get-up policy labels every state
-  tilted more than 35 deg (or slumped low) until the robot is back within 15 deg; the network sees column 62 = 0, keeps its
-  walking command, and has to tell from its own sensors. Tried first with the flag driven by tilt: 50/50 got up.
 - --back-gain: the walker is asked for this times the backward speed (it does 0.04 m/s for 0.10, ~0.1 for 0.22).
 - --stairs: the walking half gets steps up and down (2-12 mm), bumps and flat ground, and --walker is the stairs walker;
   lying starts and crates stay on the flat. Heights are then measured from the ground under the trunk.
 - --ppo: rewards as well as teachers, to get past them: see soccat_combine_rl.py.
-- Labels: flag -> get-up policy, else as before. Get-up frames are rare and count more in the loss.
+- Labels: down -> get-up policy, else as before. Get-up frames are rare and count more in the loss.
+- Checkpoints from before the 68-input layout have to be converted first: scripts/soccat_convert_layout.py (a combined one with
+  --sit-col 61). It cannot tell whether a network already gets up: say so with --init-gets-up.
 
     python scripts/soccat_combine_skills.py --init walk-sit.pt --walker W.pt --sitter S.pt --riser R.pt --out DIR
     python scripts/soccat_combine_skills.py --to-onnx model.pt --walker-onnx W.onnx --out X.onnx
@@ -31,9 +31,8 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from soccat_combine_walk_sit import (  # noqa: E402
-    BODY, SAT_Z, SIT, TWIST, UP_Z, Actor, Schedule, label, load, student_state_dict, to_onnx)
+    BODY, SAT_Z, SIT, TWIST, UP_Z, Actor, Schedule, check_width, label, load, student_state_dict, to_onnx)
 
-RISE = 62
 TRY_S, UP_S = 3.0, 0.6
 LYING = (0.0, 0.0, 0.0, 0.2, 0.4, 0.4)   # spawn buckets of soccat_rise_env_cfg: stand, crouch, rock, rump, front, back
 STANDING = (1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
@@ -108,26 +107,23 @@ def widen_normalizer(student, other):
     student.mean.copy_(m1), student.std.copy_(s1)
 
 
-def new_student(sd, riser):
+def new_student(sd, riser, gets_up):
     s = Actor(sd)
-    if abs(float(s.std[0, RISE]) - 0.5) < 1e-6:       # already a three-skill network: continue it unchanged
-        return s
-    s.mean[0, RISE], s.std[0, RISE] = 0.0, 0.5
-    s.mlp[0].weight.data[:, RISE] = 0.0
-    widen_normalizer(s, riser)
+    if not gets_up:                                   # a three-skill network continues unchanged
+        widen_normalizer(s, riser)
     return s
 
 
 class Falls:
-    """Who is down, who is being asked to get up, and since when (the playground's rules)."""
+    """Who is down (until standing for a moment), who the get-up policy labels, and for how long."""
 
-    def __init__(self, n, dt, dev, tilt=False):
-        self.n, self.dt, self.dev, self.tilt = n, dt, dev, tilt
+    def __init__(self, n, dt, dev):
+        self.dt = dt
         self.down, self.rise = (torch.zeros(n, dtype=torch.bool, device=dev) for _ in range(2))
-        self.low, self.wait, self.t, self.up = (torch.zeros(n, device=dev) for _ in range(4))
+        self.low, self.t, self.up = (torch.zeros(n, device=dev) for _ in range(3))
 
     def reset(self, ids):
-        for x in (self.down, self.rise, self.low, self.wait, self.t, self.up):
+        for x in (self.down, self.rise, self.low, self.t, self.up):
             x[ids] = 0
 
     def update(self, z, cos):
@@ -135,30 +131,16 @@ class Falls:
         dt = self.dt
         self.low = torch.where(z < 0.075, self.low + dt, 0.0)
         fell = ~self.down & ((cos < 0.5) | (z < 0.06) | (self.low > 1.0))
-        self.wait = torch.where(fell, 0.2 + 1.0 * torch.rand(self.n, device=self.dev), self.wait - dt)
         self.down |= fell
-        if self.tilt:
-            upright = (cos > math.cos(math.radians(25))) & (z > 0.105)
-            self.t = torch.where(fell, 0.0, self.t + dt)
-            self.up = torch.where(self.down & upright, self.up + dt, 0.0)
-            got = self.down & (self.up > UP_S)
-            failed = self.down & ~got & (self.t > TRY_S) & (self.up == 0)
-            self.t = torch.where(failed, 0.0, self.t)
-            self.down &= ~got
-            on = (cos < math.cos(math.radians(35))) | (self.low > 0.3)
-            self.rise = on | (self.rise & ~((cos > math.cos(math.radians(15))) & (z > 0.09)))
-            return fell, got, failed
-        start = self.down & ~self.rise & (self.wait <= 0)
-        self.t = torch.where(start, 0.0, self.t + dt)
-        self.up = torch.where(start, 0.0, self.up)
-        self.rise |= start
         upright = (cos > math.cos(math.radians(25))) & (z > 0.105)
-        self.up = torch.where(self.rise & upright, self.up + dt, 0.0)
-        got = self.rise & (self.up > UP_S)
-        failed = self.rise & ~got & (self.t > TRY_S) & (self.up == 0)
-        self.rise &= ~(got | failed)
+        self.t = torch.where(fell, 0.0, self.t + dt)
+        self.up = torch.where(self.down & upright, self.up + dt, 0.0)
+        got = self.down & (self.up > UP_S)
+        failed = self.down & ~got & (self.t > TRY_S) & (self.up == 0)
+        self.t = torch.where(failed, 0.0, self.t)
         self.down &= ~got
-        self.wait = torch.where(failed, 1.0, self.wait)
+        on = (cos < math.cos(math.radians(35))) | (self.low > 0.3)
+        self.rise = on | (self.rise & ~((cos > math.cos(math.radians(15))) & (z > 0.09)))
         return fell, got, failed
 
 
@@ -232,10 +214,10 @@ def train(a):
     assert abs(dt - 0.02) < 1e-9, dt
     ck = load(a.init)
     walker, sitter, riser = (Actor(load(p)["actor_state_dict"]).eval() for p in (a.walker, a.sitter, a.riser))
-    assert (walker.mean.shape[1], sitter.mean.shape[1], riser.mean.shape[1]) == (69, 67, 67)
     backer = Actor(load(a.backer)["actor_state_dict"]).eval().to(dev) if a.backer else None
+    check_width(init=Actor(ck["actor_state_dict"]), walker=walker, sitter=sitter, riser=riser, **({"backer": backer} if backer else {}))
     assert backer or not a.backer_more, "--backer-more needs --backer"
-    student = new_student(ck["actor_state_dict"], riser).to(dev)
+    student = new_student(ck["actor_state_dict"], riser, a.init_gets_up or ck.get("gets_up_unasked", False)).to(dev)
     walker, sitter, riser = walker.to(dev), sitter.to(dev), riser.to(dev)
     opt = torch.optim.Adam(student.parameters(), lr=a.lr)
     fade = lambda it: min(1.0, max(0.0, (it - a.critic_warm) / max(a.anchor_fade, 1))) if a.ppo and not a.resume else float(a.resume)  # noqa: E731
@@ -249,7 +231,7 @@ def train(a):
     env.common_step_counter = 5500 * 24       # the walker's curricula at their end
     env.curriculum_manager.compute()
     obs = env.reset()[0]["actor"]
-    sch, fl = Schedule(n, dt, dev), Falls(n, dt, dev, a.no_flag)
+    sch, fl = Schedule(n, dt, dev), Falls(n, dt, dev)
     robot = env.scene["robot"]
     push = Pushing(n, dt, dev, robot, a.push_practice) if a.push_practice > 0 else None
     push_v = {}
@@ -261,7 +243,6 @@ def train(a):
     rl = None
     if a.ppo:
         from soccat_combine_rl import Rl
-        assert a.no_flag, "--ppo is for the network that gets up unasked"
         rl = Rl(a, student, env, ~(control | clean), load(a.init)["combine_rl"] if a.resume else None)
         sigma = None
         critic_obs = env.obs_buf["critic"]
@@ -290,9 +271,6 @@ def train(a):
         with torch.no_grad():
             for _ in range(24):
                 sobs = sch.student_obs(obs)
-                sobs[:, RISE] = 0.0 if a.no_flag else fl.rise.float()
-                if not a.no_flag:
-                    sobs[:, TWIST] = torch.where(fl.down.unsqueeze(1), 0.0, sobs[:, TWIST])
                 if push:
                     push.student_obs(sobs)
                 lobs = sobs.clone()
@@ -306,10 +284,9 @@ def train(a):
                         use = use | push.on
                     y = torch.where((use & ~sch.sit & ~sch.rising).unsqueeze(1), by, y)
                 if fl.rise.any():
-                    r = sobs[:, :67].clone()
-                    r[:, TWIST], r[:, BODY] = 0.0, 0.0
+                    r = sobs.clone()
+                    r[:, TWIST], r[:, SIT], r[:, BODY] = 0.0, 0.0, 0.0
                     y = torch.where(fl.rise.unsqueeze(1), by if a.backer_more else riser(r), y)
-                hold = fl.down & ~fl.rise & (not a.no_flag)
                 mix = (torch.rand(n, device=dev) < 0.5) & ~clean if it < a.warm else torch.zeros_like(control)
                 if rl:
                     mean = student(sobs)
@@ -319,11 +296,10 @@ def train(a):
                     own = act.clone()
                 else:
                     act = torch.where((control | mix).unsqueeze(1), y, student(sobs)) + sigma * torch.randn_like(y)
-                act = torch.where(hold.unsqueeze(1), 0.0, act)
                 if push:
                     act = push.arms_out(act)
                 so.append(sobs), la.append(y), rs.append(fl.rise.clone()), wt.append(torch.where(
-                    hold, 0.0, torch.where(fl.rise, rise_w, torch.where(sch.sit | sch.rising, 1.0, rl.anchor() if rl else 1.0))))
+                    fl.rise, rise_w, torch.where(sch.sit | sch.rising, 1.0, rl.anchor() if rl else 1.0)))
                 o, _, term, trunc, _ = env.step(act)
                 obs = o["actor"]
                 critic_obs = o["critic"]
@@ -394,7 +370,6 @@ def train(a):
         if rl:
             with torch.no_grad():
                 last = sch.student_obs(obs)
-                last[:, RISE] = 0.0
                 if push:
                     push.student_obs(last)
                 last = rl.state(critic_obs, last, *known())
@@ -432,6 +407,7 @@ def train(a):
                          if push else ""), flush=True)
         if (it + 1) % a.save_every == 0 or it + 1 == a.iters:
             c = copy.deepcopy(ck)
+            c["gets_up_unasked"] = True
             c["actor_state_dict"] = student_state_dict(student, ck["actor_state_dict"])
             if rl:
                 c["combine_rl"] = {"log_std": rl.log_std.detach().cpu(), "critic": rl.critic.state_dict()}
@@ -447,7 +423,8 @@ if __name__ == "__main__":
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--lr", type=float, default=5e-4)
     ap.add_argument("--rise-weight", type=float, default=3.0)
-    ap.add_argument("--no-flag", action="store_true", help="get up from tilt alone: no get-up flag, no waiting")
+    ap.add_argument("--init-gets-up", action="store_true", help="--init already gets up (a converted checkpoint does not say so): "
+                    "continue it unchanged")
     ap.add_argument("--ppo", action="store_true", help="rewards on top of the teachers; try --lr 3e-4 --steps 20 --keep 1")
     ap.add_argument("--gear-weight", type=float, default=1.0, help="price of motor torque above the gear-wear limit")
     ap.add_argument("--impact-weight", type=float, default=1.0, help="price of hard landings (times the get-up task's own weights)")
@@ -472,6 +449,6 @@ if __name__ == "__main__":
         ap.add_argument(f"--{k.replace('_', '-')}", type=int, default=v)
     a = ap.parse_args()
     if a.to_onnx:
-        to_onnx(a, {"gets_up_unasked": "1"} if a.no_flag else {"getup_flag_obs": str(RISE)})
+        to_onnx(a, {"gets_up_unasked": "1"})
     else:
         train(a)

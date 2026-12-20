@@ -274,6 +274,8 @@ class PolicyInference:
             # Only the unified command layout exists for other robots. It also keeps the
             # legacy head offset off ctrl[5:9], which is Microduck's neck but SoCCat's right leg.
             new_cmd_obs = True
+            from mjlab_microduck.robot.specs import SOCCAT_DIR
+            self.gait_period_s = float(np.load(SOCCAT_DIR / "ref_gait.npz")["period"])
         self.bam_ctrl = bam_ctrl  # bam.mujoco.MujocoController (None = legacy position actuators)
         self.bam_delay = None  # BamCommandDelay in front of bam_ctrl (set in main)
         self.model = model
@@ -541,6 +543,11 @@ class PolicyInference:
             self.action_buffer = None
             self.current_lag = 0
 
+    def _cmd_slice(self, block: str) -> slice:
+        """Where a command block sits in self.command."""
+        s, start = self.robot.obs_slice(block), self.robot.proprio_len
+        return slice(s.start - start, s.stop - start)
+
     def _update_command(self):
         """Update self.command (fed into obs) based on current policy and commands.
 
@@ -562,13 +569,13 @@ class PolicyInference:
                 self.command = np.zeros(self.cmd_dim, dtype=np.float32)
                 return
             if not self.is_microduck:
-                # The SoCCat command layout is not settled (issue #7): drive the
-                # twist in the first 3 slots, zeros elsewhere.
+                # SoCCat (docs/obs_contract.md): the twist and the sit flag; head and body at 0.
+                # The gait clock is filled in at every observation (get_observations).
                 cmd = np.zeros(self.cmd_dim, dtype=np.float32)
                 if self.current_policy == "walking":
-                    cmd[0:3] = self.vel_cmd[: min(3, self.cmd_dim)]
+                    cmd[self._cmd_slice("twist")] = self.vel_cmd
                 elif self.current_policy == "sit" and self.is_sitstand:
-                    cmd[0] = 1.0 if self.sit_mode else 0.0
+                    cmd[self._cmd_slice("posture")] = 1.0 if self.sit_mode else 0.0
                 self.command = cmd
                 return
             cmd = np.zeros(13, dtype=np.float32)
@@ -636,7 +643,7 @@ class PolicyInference:
     def toggle_body_pose_mode(self):
         """Toggle body pose control mode on/off."""
         if not self.is_microduck:
-            print(f"Body pose mode: not available on {self.robot.name} (command layout not settled)")
+            print(f"Body pose mode: not available on {self.robot.name} (no policy uses it yet)")
             return
         self.body_pose_mode = not self.body_pose_mode
         if self.body_pose_mode:
@@ -773,6 +780,10 @@ class PolicyInference:
         obs.append(self.get_joint_pos_relative())
         obs.append(self.get_joint_vel())
         obs.append(self.last_action)
+        if not self.is_microduck:
+            # The gait clock runs all the time, for every policy (period: the reference gait's).
+            a = 2 * np.pi * (self.data.time / self.gait_period_s % 1.0)
+            self.command[self._cmd_slice("gait_clock")] = np.sin(a), np.cos(a)
         obs.append(self.command)
 
         return np.concatenate(obs).astype(np.float32)

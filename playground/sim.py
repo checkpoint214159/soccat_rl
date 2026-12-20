@@ -889,8 +889,10 @@ class SimCore:
             down = self.posture == "sit"
             if self._sits_itself():
                 act = self.policy.act(self._signals(), np.zeros(3, np.float32), sit=down)
-            else:                              # the separate crouch-sit policy: its vx is its sit flag
-                act = self._crouch_policy().act(self._signals(), np.array([float(down), 0, 0], np.float32))
+            else:                              # the separate crouch-sit policy
+                p = self._crouch_policy()
+                vx = 0.0 if p.sit_obs is not None else float(down)      # before issue #7 its vx was its sit flag
+                act = p.act(self._signals(), np.array([vx, 0, 0], np.float32), sit=down)
             target = self._apply_upper(self.default_policy + act, now)
             target = target[self.policy_index_of_actuator]
             if self.posture == "standing_up" and now - self.posture_t > 1.0 and self._upright():
