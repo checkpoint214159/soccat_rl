@@ -41,6 +41,21 @@ class Critic(torch.nn.Module):
         return self.net(((x - self.mean) / (self.var + 1e-4).sqrt()).clamp(-10, 10)).squeeze(-1)
 
 
+def widen(sd, dim):
+    """A saved value network for more inputs (new practice the earlier run did not have): the new ones start ignored."""
+    sd = dict(sd)
+    old = sd["mean"].shape[0]
+    if old == dim:
+        return sd
+    assert old < dim, f"the saved value network has {old} inputs, this run {dim}"
+    k = dim - old
+    w = sd["net.0.weight"]
+    sd["net.0.weight"] = torch.cat([w, torch.zeros(w.shape[0], k, dtype=w.dtype, device=w.device)], 1)
+    sd["mean"] = torch.cat([sd["mean"], torch.zeros(k, dtype=sd["mean"].dtype, device=sd["mean"].device)])
+    sd["var"] = torch.cat([sd["var"], torch.ones(k, dtype=sd["var"].dtype, device=sd["var"].device)])
+    return sd
+
+
 class Rl:
     GAMMA, LAM, CLIP, KL, EPOCHS, BATCHES = 0.99, 0.95, 0.2, 0.01, 5, 4
     STD = (0.05, 0.2)
@@ -68,7 +83,7 @@ class Rl:
         if self.critic is None:
             self.critic = Critic(x.shape[1]).to(self.dev)
             if self.saved:
-                self.critic.load_state_dict(self.saved["critic"])
+                self.critic.load_state_dict(widen(self.saved["critic"], x.shape[1]))
                 self.log_std.data.copy_(self.saved["log_std"])
             self.opt_c = torch.optim.Adam(self.critic.parameters(), lr=1e-3)
             self.opt = torch.optim.Adam([*self.student.parameters(), self.log_std], lr=self.lr)
