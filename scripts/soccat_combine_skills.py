@@ -223,6 +223,7 @@ class ArmsMoved:
         self.rest = robot.data.default_joint_pos[:, [robot.joint_names.index(j) for j in (
             "left_shoulder_pitch", "left_shoulder_roll", "right_shoulder_pitch", "right_shoulder_roll")]]
         self.size = 1.0                                            # grows during training
+        self.since = torch.full((n,), 1e9, device=dev)             # s since the arms were last moved
 
     @property
     def on(self):
@@ -232,6 +233,7 @@ class ArmsMoved:
         """free: envs that are up and not pushing; act: the action just applied (a spell starts from there)."""
         k = len(free)
         u = lambda lo, hi: lo + (hi - lo) * torch.rand(k, device=self.dev)  # noqa: E731
+        self.since = torch.where(self.on, 0.0, self.since + self.dt)
         self.left = torch.where(free, (self.left - self.dt).clamp(min=0.0), 0.0)
         mean_s = 7.0
         new = free & ~self.on & (torch.rand(k, device=self.dev) < self.dt * self.share / (1 - self.share) / mean_s)
@@ -400,7 +402,7 @@ def train(a):
                         push_v[g][0] += ahead[m].sum().item(); push_v[g][1] += (ahead[m].abs() < 0.02).sum().item()
                         push_v[g][2] += m.sum().item()
                 if arms:
-                    moved = arms.on.clone()
+                    moved = arms.on | (arms.since < 1.5)        # a spell ends at 35 deg of tilt, a fall counts from 60
                     arms.update(~lying_env & ~fl.down & ~fl.rise & ~ended & ~(push.on if push else False), act)
                     for g, m in (("student", clean), ("control", control)):
                         m = m & ~lying_env & ~was_down & ~ended
