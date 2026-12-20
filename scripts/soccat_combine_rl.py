@@ -56,6 +56,8 @@ class Rl:
         self.fresh = torch.ones(n, dtype=torch.bool, device=self.dev)      # no difference to the last step yet
         self.roll, self.sums, self.steps = [], {}, 0
 
+    speed_gain = 1.0                                           # per env, set by the caller each step
+
     @property
     def std(self):
         return self.log_std.exp().clamp(*self.STD)
@@ -85,7 +87,7 @@ class Rl:
         ramp = 1.0 if a.resume else min(1.0, self.it / 500)
         zc, zp = z.clamp(0.03, 0.115), p["z"].clamp(0.03, 0.115)
         r = {
-            "speed": 1.5 * w * torch.exp(-((v[:, :2] - cmd[:, :2]) ** 2).sum(1) / a.speed_tol ** 2) * self.dt,
+            "speed": 1.5 * self.speed_gain * w * torch.exp(-((v[:, :2] - cmd[:, :2]) ** 2).sum(1) / a.speed_tol ** 2) * self.dt,
             "turning": 1.0 * w * torch.exp(-((wz - cmd[:, 2]) ** 2) / 0.4 ** 2) * self.dt,
             "righting": 2.0 * (cos - p["cos"]),
             "rising": 15.0 * (zc - zp) * down.float(),
