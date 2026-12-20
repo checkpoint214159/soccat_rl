@@ -115,6 +115,17 @@ def _robot_metadata(joint_names, mj_model=None) -> dict[str, str]:
     return out
 
 
+def _posture_metadata(env_cfg) -> dict[str, str]:
+    """`sit_flag_obs` (the input column) for a SoCCat policy trained on the sit flag: the runtimes only
+    offer sitting on a policy that says so. Every SoCCat observation has the slot, used or not."""
+    from mjlab_microduck.robot.specs import get_spec
+    from mjlab_microduck.tasks.mdp import SoccatPostureCommandCfg
+
+    if isinstance((env_cfg.commands or {}).get("posture"), SoccatPostureCommandCfg):
+        return {"sit_flag_obs": str(get_spec("soccat").obs_slice("posture").start)}
+    return {}
+
+
 def _iteration_of(checkpoint_path: Path | None) -> int | None:
     if checkpoint_path is None:
         return None
@@ -321,6 +332,7 @@ def run_export(task_id: str, cfg: ExportConfig) -> ExportResult:
     metadata = get_base_metadata(runner.env.unwrapped, run_path=str(cfg.wandb_run_path or cfg.checkpoint_file))
     metadata.update(_provenance_metadata(task_id, resume_path))
     metadata.update(_robot_metadata(metadata["joint_names"], runner.env.unwrapped.sim.mj_model))
+    metadata.update(_posture_metadata(env_cfg))
     attach_metadata_to_onnx(onnx_path, metadata)
 
     print(f"Written {onnx_path}")

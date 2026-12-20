@@ -22,7 +22,7 @@ def make(task="Mjlab-Rise-Flat-SoCCat-V15", seconds=0.5):
 def test_rise():
     env = make(); robot = env.scene["robot"]; d = env.sim.data
     obs, _ = env.reset()
-    assert obs["actor"].shape == (N, 67)
+    assert obs["actor"].shape == (N, 68)
     s = env._rise; b = s["bucket"]; ids = torch.arange(N)
     assert set(b.tolist()) == set(range(6)), b.bincount()
     # spawn heights and the forward sense of the spin: body-y rate > 0 raises a tipped-back trunk

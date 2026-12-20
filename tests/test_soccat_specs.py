@@ -223,3 +223,74 @@ def test_stale_joint_map_is_refused(tmp_path):
 def test_gears_per_model():
     assert get_spec("soccat").metal_gears is True        # v1.4 trains microduck's default mix
     assert get_spec("soccat@v1.5").metal_gears is False  # stock XL330-M288-T: plastic
+
+
+# -- the command layout (issue #7): named blocks, docs/obs_contract.md ------------------------------
+
+def test_microduck_layout_is_unchanged():
+    """The daemon's 61-D contract: twist 3, head_pose 4, body_pose 6 after 48 proprioception."""
+    from mjlab_microduck.robot.specs import MICRODUCK
+
+    assert (MICRODUCK.obs_len, MICRODUCK.action_len, MICRODUCK.command_dim) == (61, 14, 13)
+    assert [(b.name, b.size) for b in MICRODUCK.command] == [("twist", 3), ("head_pose", 4), ("body_pose", 6)]
+    assert MICRODUCK.obs_slice("twist") == slice(48, 51)
+    assert MICRODUCK.obs_slice("body_pose") == slice(55, 61)
+
+
+@pytest.mark.parametrize("version", MODELS)
+def test_soccat_command_blocks(version):
+    from mjlab_microduck.robot.specs import SOCCAT_COMMAND_DIM
+
+    spec = get_spec("soccat", version)
+    assert spec.command_dim == SOCCAT_COMMAND_DIM and spec.obs_len == 54 + SOCCAT_COMMAND_DIM
+    assert spec.obs_slice("joint_pos") == slice(6, 22)
+    assert spec.obs_slice("twist") == slice(54, 57)  # every tool drives the twist here
+    names = [o["name"] for o in spec.manifest_layout()["obs"]]
+    assert names == ["base_ang_vel", "projected_gravity", "joint_pos", "joint_vel", "actions",
+                     *(b.name for b in spec.command)]
+    with pytest.raises(KeyError):
+        spec.obs_slice("nope")
+
+
+def test_every_command_block_mirrors_slot_by_slot():
+    from mjlab_microduck.robot.specs import MICRODUCK
+
+    for spec in (MICRODUCK, get_spec("soccat")):
+        for b in spec.command:
+            assert set(b.mirror_sign) <= {1.0, -1.0}, b.name
+            if b.mirror_perm is not None:
+                assert sorted(b.mirror_perm) == list(range(b.size)), b.name
+
+
+def test_soccat_layout_is_the_contract():
+    """docs/obs_contract.md, number by number. A change here breaks every trained policy."""
+    spec = get_spec("soccat")
+    assert spec.obs_len == 68
+    at = {b.name: (spec.obs_slice(b.name).start, spec.obs_slice(b.name).stop) for b in spec.command}
+    assert at == {"twist": (54, 57), "head_pose": (57, 59), "posture": (59, 60), "body_pose": (60, 66),
+                  "gait_clock": (66, 68)}
+
+
+SOCCAT_TASKS = ("Mjlab-Velocity-Flat-SoCCat", "Mjlab-Velocity-Flat-SoCCat-V15-QuietArms",
+                "Mjlab-SitStand-Flat-SoCCat-V15-Crouch", "Mjlab-StandUp-Flat-SoCCat-V15", "Mjlab-Rise-Flat-SoCCat-V15")
+
+
+def test_every_soccat_task_observes_the_spec_blocks_in_order():
+    """Each task's actor command terms are the spec's blocks, in the spec's order, and the gait clock runs.
+    If a task and the spec disagree, the mirror table and the exported layout are both wrong."""
+    import mjlab_microduck.tasks  # noqa: F401
+    from mjlab.tasks.registry import list_tasks, load_env_cfg
+    from mjlab_microduck.tasks.soccat_commands import OBS_TERMS, GaitClockCommandCfg
+
+    tasks = [t for t in list_tasks() if "SoCCat" in t]
+    assert set(SOCCAT_TASKS) <= set(tasks)
+    blocks = [b.name for b in get_spec("soccat").command]
+    for task in tasks:
+        for play in (False, True):
+            cfg = load_env_cfg(task, play=play)
+            terms = cfg.observations["actor"].terms
+            assert [t.params["command_name"] for t in list(terms.values())[5:]] == blocks, task
+            assert list(terms)[5:] == [OBS_TERMS[b] for b in blocks], task
+            assert set(OBS_TERMS.values()) <= set(cfg.observations["critic"].terms), task
+            assert isinstance(cfg.commands["gait_clock"], GaitClockCommandCfg), task
+            assert len(cfg.commands["head_pose"].ranges) == 2, task

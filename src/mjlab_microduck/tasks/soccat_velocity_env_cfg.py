@@ -6,14 +6,14 @@ applied to the SoCCat v1.4 model, changing only what the robot forces:
 - Robot: SOCCAT_WALK_ROBOT_CFG (16 joints, feet-only floor contact, BAM XL330 actuators).
   Foot geoms/sites, trunk and IMU names already match microduck's, so the feet sensors,
   foot-friction DR and foot rewards carry over as is.
+- Commands: SoCCat's own blocks (soccat_commands.py, docs/obs_contract.md). Only the twist is used here;
+  the gait clock runs but no reward refers to it (soccat_mimic.py's do).
 - Head: microduck tracks a 4-D head-pose command on 4 head joints; SoCCat has 2 (neck_yaw,
-  head_pitch). head_pose_tracking, head_pose_bias and their curricula are removed. The head_pose
-  command and its observation stay (4 tiny-range values), so the command block keeps microduck's
-  13-D shape [twist 3, head 4, body 6] until #7 fixes SoCCat's layout.
+  head_pitch). head_pose_tracking, head_pose_bias and their curricula are removed.
 - Pose reward: legs and head held near the default pose; the arms are left free (no pose term).
 - Head CoM DR: applied to SoCCat's neck_yaw and head_pitch bodies.
 
-Actor observation: 6 (IMU) + 3 x 16 (joint pos, vel, last action) + 13 (commands) = 67.
+Actor observation: 6 (IMU) + 3 x 16 (joint pos, vel, last action) + 14 (commands) = 68.
 """
 
 from dataclasses import replace
@@ -25,6 +25,7 @@ from mjlab_microduck.tasks.microduck_velocity_env_cfg import (
     MicroduckRlCfg,
     make_microduck_velocity_env_cfg,
 )
+from mjlab_microduck.tasks.soccat_commands import apply_soccat_commands
 
 SOCCAT_HEAD_BODY_NAMES = ("neck_yaw", "head_pitch")
 
@@ -34,6 +35,7 @@ def make_soccat_velocity_env_cfg(play: bool = False, rough: bool = False, varian
     cfg = make_microduck_velocity_env_cfg(play=play, rough=rough)
 
     cfg.scene.entities = {"robot": SOCCAT_VARIANT_ROBOTS[variant]}
+    apply_soccat_commands(cfg)
     if variant == "crouch":  # trunk 99 mm at CROUCH vs 119 mm at STAND: spawn ~1-6 mm above the floor
         cfg.events["reset_base"].params["pose_range"]["z"] = (0.10, 0.105)
 

@@ -206,6 +206,7 @@ class Rig:
         self.twist = cm.get_term("twist")
         self.head = cm.get_term("head_pose") if "head_pose" in names else None
         self.body = cm.get_term("body_pose") if "body_pose" in names else None
+        self.posture = cm.get_term("posture") if "posture" in names else None   # SoCCat's sit flag
         self.N, self.dt, self.dev = env.num_envs, env.step_dt, env.device
         site_re = re.compile(suite.get("feet_sites", ".*_foot$"))
         self.feet = [i for i, n in enumerate(self.robot.site_names) if site_re.match(n)]
@@ -216,7 +217,8 @@ class Rig:
         up = suite.get("upright", {})
         self.up_tilt, self.up_z = float(up.get("tilt_deg", 30)), float(up.get("min_height", 0.08))
 
-    def set_commands(self, twist, body=None):
+    def set_commands(self, twist, body=None, sit=None):
+        """sit: (N,) sit flag, 0 or 1 (SoCCat only; default 0)."""
         torch = self.torch
         tw = self.twist
         tw.vel_command_b[:] = twist
@@ -226,6 +228,13 @@ class Rig:
                 getattr(tw, flag)[:] = False
         if self.head is not None:
             self.head._command[:] = 0.0
+        if self.posture is not None:
+            values = self.posture.vel_command_b if hasattr(self.posture, "vel_command_b") else self.posture._command
+            values[:] = 0.0
+            if sit is not None:
+                values[:, 0] = sit
+        elif sit is not None:
+            raise ValueError("this task has no sit flag")
         if self.body is not None:
             b = torch.zeros(self.N, 6, device=self.dev) if body is None else body
             if hasattr(self.body, "_raw"):  # StandingGatedPoseCommand (VelStand)

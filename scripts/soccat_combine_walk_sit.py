@@ -2,7 +2,8 @@
 
 The student drives the walking env; every state it visits is labelled by the teacher that would be in charge:
   sit flag 1 -> crouch-sit policy (its vx = 1); flag 0 but not up yet -> crouch-sit policy (vx = 0); else the walker.
-Observation: the walker's 69-D, unchanged, with the sit flag in the unused body_command[0] (column 61); 0 = walk/stand.
+Observation: SoCCat's 68-D (docs/obs_contract.md), with the sit flag in its `posture` slot; 0 = walk/stand. Teachers
+from before that layout (67-D / 69-D) have to be converted first: scripts/soccat_convert_layout.py.
 Same handover rules as the playground, plus sitting down straight out of a walk. 1/8 of the envs are driven by the
 two teachers with that switching: the control group every student number should be compared with.
 
@@ -16,7 +17,11 @@ from pathlib import Path
 
 import torch
 
-TWIST, SIT, BODY = slice(54, 57), 61, slice(61, 67)   # actor obs columns
+from mjlab_microduck.robot.specs import get_spec
+
+SPEC = get_spec("soccat")
+OBS = SPEC.obs_len
+TWIST, SIT, BODY = SPEC.obs_slice("twist"), SPEC.obs_slice("posture").start, SPEC.obs_slice("body_pose")   # actor obs columns
 STAND_Z, UP_Z, SAT_Z = 0.1168, 0.107, 0.099           # trunk height (m): stand, "is up", "is sitting" (sit = 0.0935)
 HALT_S, MIN_RISE_S = 0.6, 0.5
 
@@ -112,12 +117,18 @@ class Schedule:
         return o
 
 
+def check_width(**teachers):
+    for name, t in teachers.items():
+        if t.mean.shape[1] != OBS:
+            raise SystemExit(f"--{name} has {t.mean.shape[1]} inputs, the layout has {OBS}: convert it first with "
+                             "scripts/soccat_convert_layout.py")
+
+
 def label(walker, sitter, sch, sobs, obs):
     w = sobs.clone()
     w[:, SIT] = obs[:, SIT]                  # the walker sees what it was trained on
-    s = sobs[:, :67].clone()
+    s = sobs.clone()                         # with the sit flag
     s[:, TWIST] = 0.0
-    s[:, TWIST.start] = sch.sit.float()
     s[:, BODY] = 0.0
     return torch.where((sch.sit | sch.rising).unsqueeze(1), sitter(s), walker(w))
 
@@ -136,7 +147,7 @@ def train(a):
     wsd = ck["actor_state_dict"]
     walker = Actor(wsd).to(dev).eval()
     sitter = Actor(load(a.sitter)["actor_state_dict"]).to(dev).eval()
-    assert walker.mean.shape[1] == 69 and sitter.mean.shape[1] == 67
+    check_width(walker=walker, sitter=sitter)
     student = new_student(wsd).to(dev)
     opt = torch.optim.Adam(student.parameters(), lr=a.lr)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, a.iters, eta_min=1e-5)
@@ -229,7 +240,7 @@ def to_onnx(a, extra=None):
     meta.update(run_path=str(a.to_onnx), sit_flag_obs=str(SIT), **(extra or {}))
     onnx.helper.set_model_props(m, meta)
     onnx.save(m, a.out)
-    x = torch.randn(1, 69)
+    x = torch.randn(1, OBS)
     got = ort.InferenceSession(a.out).run(None, {m.graph.input[0].name: x.numpy()})[0]
     err = abs(got - Actor(sd)(x).detach().numpy()).max()
     assert err < 1e-4, err

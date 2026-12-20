@@ -177,6 +177,10 @@ class Pushing:
 def train(a):
     from mjlab.envs import ManagerBasedRlEnv
 
+    # SoCCat's layout (docs/obs_contract.md) has a sit flag but no get-up flag: RISE points into the body pose now.
+    raise SystemExit("soccat_combine_skills.py still trains with a get-up flag, which the 68-input layout does not have. "
+                     "Train the get-up without a flag (the student's input says nothing, the labels stay) and convert the "
+                     "teachers with scripts/soccat_convert_layout.py.")
     torch.manual_seed(a.seed)
     cfg = make_env_cfg()
     cfg.scene.num_envs, cfg.seed = a.envs, a.seed
