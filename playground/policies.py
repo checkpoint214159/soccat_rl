@@ -59,6 +59,7 @@ class OnnxVelocityPolicy:
         # (and, with the get-up learnt too, its get-up flag: scripts/soccat_combine_skills.py)
         meta = self.sess.get_modelmeta().custom_metadata_map
         self.sit_obs, self.getup_obs = (int(meta[k]) if meta.get(k) else None for k in ("sit_flag_obs", "getup_flag_obs"))
+        self.gets_up_unasked = meta.get("gets_up_unasked") == "1"   # no flag, no settling: it just keeps running
         self.description = description or (
             f"{self.obs_dim}-D ONNX velocity policy" + (" with gait clock" if self.clock_period else ""))
         self.limits = {k: tuple(v) for k, v in (limits or DEFAULT_LIMITS).items()}

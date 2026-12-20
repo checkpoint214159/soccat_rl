@@ -40,7 +40,7 @@ mjlab's own viewer uses), MuJoCo's native viewer, and the MCP Python SDK.
 
 "Sit" / "crouch" (or the **Sit (crouch)** button) stops the robot and lowers it into the crouch sit, where it stays.
 "Stand up", or any walking command, brings it back up.
-The default policy, `v15-all-in-one`, walks, sits and gets up with one network. With the older walkers the playground switches to the
+The default policy, `v15-unasked`, walks, sits, pushes and gets up with one network; stairs and kicks are separate models, swapped in for `climb` and `kick`. With the older walkers the playground switches to the
 separate crouch-sit policy. Only the crouch sit: the rump sit policy failed its evaluation.
 
 ## Pushing things
@@ -74,8 +74,15 @@ here in CPU MuJoCo, so check they still work after copying them in.
 ## Waving, and free play
 
 - **Wave**: button, "wave" (text or voice), or `POST /wave`. A fixed arm motion, not trained; works standing and sitting.
+- **Raise a hand**: button or `POST /raise_hand {"arm": "left"}`. Up for about 2 s, then back down.
 - **Wave when someone looks at it**: it waves after about 2.5 s of being looked at, once per look. "Someone" is the viewer's
   camera (in front, within 2 m, robot near the middle of the screen), or a real camera while `mimic.py` runs.
+- **Kick**: "Kick the nearest ball" button, "kick the red ball" (text or voice), or `POST /kick {"id": "ball_red"}`
+  (optional `direction_deg`, `to`, `foot`). It lines the ball up with a foot and runs the trained kick `v15-kick`.
+- **Steps**: "Put steps in front of the robot", then "Climb", "climb the stairs" (text or voice) or `POST /climb`: onto the
+  platform, and from there down the far side. Three 8 mm steps each way. The stairs walker `v15-stairs` drives while on the
+  steps, then the main model takes over again (also after a fall). It is told where the steps are; it does not see them.
+  "Stairs walking" drives with the stairs walker all the time, to steer over the steps by hand.
 - **Free play**: tick the box or say "do your own thing". While nobody asks for anything, the language model picks the next
   action from what is possible right now. Commands go first; "stop" ends it. Needs `agent.py`.
 

@@ -148,6 +148,15 @@ class ViserUI:
             b3.on_click(lambda _: self._try(self._push_nearest))
             b4.on_click(lambda _: sim.stop())
 
+        with g.add_folder("Steps"):
+            b1, b2 = g.add_button("Put steps in front of the robot"), g.add_button("Remove the steps")
+            b1.on_click(lambda _: self._try(lambda: sim.place_steps()))
+            b2.on_click(lambda _: self._try(lambda: sim.place_steps(remove=True)))
+            g.add_button("Climb (again: down the other side)").on_click(lambda _: self._try(sim.climb))
+            self.stairs_cb = g.add_checkbox("Stairs walking", initial_value=False,
+                                            hint="drive with the stairs walker all the time, e.g. to steer over the steps by hand")
+            self.stairs_cb.on_update(lambda _: self._try(lambda: sim.set_stairs_mode(self.stairs_cb.value)))
+
         with g.add_folder("Pusher sphere"):
             self.pusher_cb = g.add_checkbox("Enabled", initial_value=False)
             self.pusher_h = g.add_slider("Height (m)", min=PUSHER_RADIUS, max=0.3, step=0.005, initial_value=0.08)
@@ -179,7 +188,9 @@ class ViserUI:
                                            disabled=not (sim.getup_policy or sim.getup_routines.knots),
                                            hint="trained get-up policy; up to 5 tries")
             self.getup_cb.on_update(lambda _: setattr(sim, "auto_getup", self.getup_cb.value))
+            g.add_button("Kick the nearest ball").on_click(lambda _: self._try(lambda: sim.kick()))
             g.add_button("Wave").on_click(lambda _: self._try(lambda: sim.wave()))
+            g.add_button("Raise a hand").on_click(lambda _: self._try(lambda: sim.raise_hand()))
             self.greet_cb = g.add_checkbox("Wave when someone looks at it", initial_value=sim.greet,
                                            hint="look at its face from the front, within 2 m, for a few seconds")
             self.greet_cb.on_update(lambda _: setattr(sim, "greet", self.greet_cb.value))

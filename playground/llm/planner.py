@@ -14,7 +14,7 @@ import time
 import urllib.request
 from dataclasses import dataclass
 
-from skills import GRAMMAR
+from skills import CLIMB_RE, GRAMMAR
 
 SYSTEM = """You control a small walking cat robot. Reply ONLY with commands, one per line:
 move DIR M (walk M metres; DIR = forward, back, left or right)
@@ -22,15 +22,21 @@ turn DIR D (turn D degrees; DIR = left or right)
 go OBJ     (only walk up to an object, no pushing)
 push OBJ   (walk to an object and keep pushing it until told to stop)
 push OBJ M (push it only M m; use only if a distance or "a bit" is asked for)
+kick BALL  (kick a ball away)
 face OBJ   (turn toward an object, or "person")
 come       (walk to the person)
 sit        (sit down or crouch)
 stand      (stand up again)
 wave       (wave hello)
+climb      (go up the steps or stairs; if on top: down the other side)
 say TEXT   (speak)
 stop       (stop moving)
 Use object names exactly as listed (nearest first). Only add commands that were asked for.
 "a bit" = 0.2 m or 20 deg. "turn around" = turn left 180. "look at" = face.
+Step, slide or shuffle to a side = move left / move right. Only turn, rotate or spin = turn. One step = 0.1 m.
+Questions and small talk: only answer with say, using only what is listed. Do not move.
+You have no hands and cannot pick up, carry, jump, fly or open things: if asked, only say that you can't.
+"it" = the object in Previous. "again" or "more" = do Previous again.
 
 Examples:
 Objects: none.
@@ -57,7 +63,7 @@ push crate_blue
 
 Objects: ball_green 0.50 m ahead (+4 deg).
 Command: kick the ball
-push ball_green
+kick ball_green
 
 Objects: cube_red 0.15 m ahead (+2 deg); ball_blue 0.70 m right (-80 deg).
 Previous: go to the red cube -> go cube_red
@@ -66,12 +72,82 @@ face ball_blue
 say hello
 
 Objects: none.
+Steps: 0.6 m ahead (+3 deg).
+Command: go up the stairs
+climb
+
+Objects: none.
 Command: sit down
 sit
 
 Objects: none.
 Person: 1.2 m behind (-170 deg).
 Command: come here
+come
+
+Objects: none.
+Command: take one step to the right, about 20 cm
+move right 0.2
+
+Objects: none.
+Command: spin around once
+turn left 360
+
+Objects: cube_red 0.50 m ahead (+5 deg); ball_blue 0.90 m left (+80 deg).
+Command: what is around you?
+say I see a red cube and a blue ball.
+
+Objects: ball_green 0.40 m right (-85 deg); ball_red 0.90 m ahead (+10 deg).
+Command: count the balls
+say I count 2 balls.
+
+Objects: crate_blue 0.60 m ahead (+3 deg).
+Command: lift the crate
+say Sorry, I can't do that.
+
+Objects: cube_green 0.70 m left (+80 deg).
+Command: thank you!
+say You're welcome!
+
+Objects: none.
+Command: walk a triangle with 40 cm sides
+move forward 0.4
+turn left 120
+move forward 0.4
+turn left 120
+move forward 0.4
+
+Objects: crate_red 0.80 m ahead (+4 deg).
+Previous: push the crate a little -> push crate_red 0.2
+Command: once more
+push crate_red 0.2
+
+Objects: crate_red 0.70 m ahead (+5 deg).
+Command: go ahead 60 cm
+move forward 0.6
+
+Objects: none.
+Command: take four steps back
+move back 0.4
+
+Objects: ball_red 0.60 m left (+75 deg).
+Command: can you see a cube?
+say No, I only see a red ball.
+
+Objects: none.
+You are sitting.
+Command: up you go
+stand
+
+Objects: none.
+Person: 1.5 m left (+80 deg).
+You are on top of the Steps: climb brings you down.
+Command: down please
+climb
+
+Objects: cube_green 0.60 m right (-80 deg).
+Person: 1.0 m behind (+170 deg).
+Command: return to me
 come"""
 
 
@@ -94,13 +170,37 @@ class Result:
     seconds: float
 
 
+def scene_grammar(scene: str, command: str, object_ids: list[str]) -> str:
+    """GRAMMAR with only what makes sense now: the objects that are there ("come" is for the person, kicks are for balls),
+    and climbing if there are steps. Without objects "go" is not offered at all: "go forward" used to become "go person"."""
+    alt = lambda names: " | ".join(f'"{n}"' for n in names)  # noqa: E731
+    things, balls = sorted(object_ids), sorted(o for o in object_ids if o.startswith(("ball", "big_ball")))
+    g, off, who = GRAMMAR, [], ["person"] if "Person:" in scene else []      # the real robot has no eyes yet: nobody is seen
+    g = g.replace("name   ::= [a-z_]{2,20}", f"person ::= {alt([*things, *who])}\n" + (f"name   ::= {alt(things)}" if things else ""))
+    g = g.replace('"face " name', '"face " person').replace('"kick " name', f'"kick " ({alt(balls)})')
+    off += [] if things else ["go", "push"]
+    off += [] if balls else ["kick"]
+    off += [] if who else ["come"]
+    off += [] if things or who else ["face", "person"]
+    off += [] if "Steps:" in scene or CLIMB_RE.search(command) else ["climb"]
+    out = []
+    for line in g.splitlines():
+        head = line.split("::=")[0].strip()
+        if head in off:
+            continue
+        if head == "line":
+            line = "line   ::= " + " | ".join(x for x in line.split("::=")[1].split(" | ") if x.strip() not in off).strip()
+        out.append(line)
+    return "\n".join(out)
+
+
 def program_regex(object_ids: list[str]) -> str:
     """The skills language as a regex, with object names limited to what is in the scene."""
     names = "|".join(sorted({*object_ids, "person"}, key=len, reverse=True))
     num = r"[0-9]{1,3}(?:\.[0-9]{1,2})?"
     line = (rf"(?:move (?:forward|back|left|right) {num}|turn (?:left|right) {num}|go (?:{names})"
-            rf"|push (?:{names})(?: {num})?|face (?:{names})"
-            rf"|come|sit|stand|wave|say [^\n]{{1,80}}|stop)")
+            rf"|push (?:{names})(?: {num})?|kick (?:{names})|face (?:{names})"
+            rf"|come|sit|stand|wave|climb|say [^\n]{{1,80}}|stop)")
     return rf"{line}(?:\n{line}){{0,7}}\n?"
 
 
@@ -204,8 +304,7 @@ class LlamaServerBackend:
                 "max_tokens": self.max_new, "temperature": 0, "cache_prompt": True,
                 "chat_template_kwargs": {"enable_thinking": False}}
         if self.use_grammar:
-            names = " | ".join(f'"{n}"' for n in sorted({*(object_ids or []), "person"}))
-            body["grammar"] = GRAMMAR.replace('name   ::= [a-z_]{2,20}', f"name   ::= {names}")
+            body["grammar"] = scene_grammar(scene, command, object_ids or [])
         req = urllib.request.Request(self.url + "/v1/chat/completions", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
         t = time.perf_counter()
