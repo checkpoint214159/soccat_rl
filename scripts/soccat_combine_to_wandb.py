@@ -14,6 +14,7 @@ ROW = [(r"get-up lying " + F + r"% of (\d+) after falls " + F + r"% of (\d+) in 
         ["getup_lying_pct", "getup_lying_n", "getup_after_fall_pct", "getup_after_fall_n", "getup_time_s"]),
        (r"walk " + F + " sit " + F, ["falls_per_min_walk", "falls_per_min_sit"]), (r"rise " + F, ["falls_per_min_rise"]),
        (r"sitting " + F + "% up again " + F + "%", ["sitting_pct", "up_again_pct"]), (r"speed error " + F, ["speed_error"]),
+       (r"backwards (-?[\d.]+)% of", ["backward_pct"]),
        (r"pushing at (-?[\d.]+) m/s, stuck " + F + "%", ["push_speed", "push_stuck_pct"])]
 EMPTY = {"getup_lying_pct": "getup_lying_n", "getup_after_fall_pct": "getup_after_fall_n"}
 
