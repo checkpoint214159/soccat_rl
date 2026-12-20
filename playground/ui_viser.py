@@ -17,6 +17,7 @@ import numpy as np
 import viser
 from mjviser import ViserMujocoScene
 
+from greeter import PEOPLE
 from sim import OBJECT_KINDS, PUSHER_PARK, PUSHER_RADIUS, SimCore
 
 CLICK_ACTIONS = ["place pusher", "walk robot here", "spawn object here", "nothing"]
@@ -152,6 +153,10 @@ class ViserUI:
             b1, b2 = g.add_button("Put steps in front of the robot"), g.add_button("Remove the steps")
             b1.on_click(lambda _: self._try(lambda: sim.place_steps()))
             b2.on_click(lambda _: self._try(lambda: sim.place_steps(remove=True)))
+            who = g.add_dropdown("Person", list(PEOPLE), hint="stand-ins; the stranger is not enrolled")
+            p1, p2 = g.add_button("Put the person 2 m ahead"), g.add_button("Remove the person")
+            p1.on_click(lambda _: self._try(lambda: sim.place_person(who.value)))
+            p2.on_click(lambda _: self._try(lambda: sim.place_person(who.value, remove=True)))
             t1, t2 = g.add_button("Put the robot on a table"), g.add_button("Remove the table")
             t1.on_click(lambda _: self._try(lambda: sim.place_table()))
             t2.on_click(lambda _: self._try(lambda: sim.place_table(remove=True)))
@@ -194,6 +199,7 @@ class ViserUI:
                                            hint="trained get-up policy; up to 5 tries")
             self.getup_cb.on_update(lambda _: setattr(sim, "auto_getup", self.getup_cb.value))
             g.add_button("Kick the nearest ball").on_click(lambda _: self._try(lambda: sim.kick()))
+            g.add_button("Greet people").on_click(lambda _: self._try(lambda: sim.greet_people()))
             g.add_button("Chase the ball").on_click(lambda _: self._try(lambda: sim.chase_ball()))
             g.add_button("Wave").on_click(lambda _: self._try(lambda: sim.wave()))
             g.add_button("Raise a hand").on_click(lambda _: self._try(lambda: sim.raise_hand()))
@@ -342,6 +348,8 @@ class ViserUI:
                  f"command ({c['vx']:+.2f}, {c['vy']:+.2f}, {c['wz']:+.2f}) from {c['source']}"]
         if b:
             lines.append(f"behaviour #{b['id']} {b['kind']}: {b['status']} {b['message']}")
+            if b["kind"] == "greeter":
+                lines.append(f"greeter: **{b['params']['state']}** {b['params']['person'] or ''}, greeted {b['params']['greeted']}")
         self.status.content = "  \n".join(lines)
         if self.sim.perception_mode == "eye":
             objs = st["objects"]

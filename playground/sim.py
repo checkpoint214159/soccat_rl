@@ -23,7 +23,8 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-from ledge import LOOK_DOWN, SENSOR, LedgeGuard
+from greeter import PEOPLE, GreeterMixin, add_people, set_person
+from ledge import FOV, LOOK_DOWN, RANGE, SENSOR, ZONES, LedgeGuard
 from perception import ObjectMemory, detect
 from policies import PolicyRegistry, Signals
 
@@ -79,6 +80,7 @@ PROP_FRICTION = 0.35   # cardboard / plastic on a smooth floor (priority 1, so t
 MIN_SPEED, MIN_TURN = 0.11, 0.3
 ROLLING = 0.015   # rolling resistance of the balls (assumed: light ball on a hard floor); without it they never stop
 GREET_LOOK_S, GREET_AWAY_S, GREET_EVERY_S = 2.5, 2.0, 20.0   # look this long -> wave; look away this long to get another
+HEAD_RIGHT_MAX, HEAD_START_S = -0.30, 0.6   # head yaw limit while walking (rad); s of head straight to get going
 FALLS_MAX, FALLS_WINDOW_S = 5, 60.0   # "don't stop" gives up after this many falls in a row
 STOP_RE = re.compile(r"^\W*(?:(?:ok|okay|hey|please|now|no|robot|cat)\W+)*(?:stop|halt|freeze|whoa|enough|that'?s enough)\b", re.I)
 
@@ -622,6 +624,14 @@ class ChaseBall(Behavior):
         return self.inner.act(sim, s) if self.inner is not None else None
 
 
+class Greeter(GreeterMixin, Behavior):
+    """Look for people and greet them, until stopped (greeter.py)."""
+
+    def __init__(self, seed=0):
+        super().__init__("greeter", {"state": "scan", "person": None, "greeted": 0}, timeout=math.inf)
+        self.start(seed)
+
+
 def _mirror16(x: np.ndarray) -> np.ndarray:
     """Left/right mirror of 16 joint targets in policy order (legs 0-4 / 5-9 swap with opposite signs,
     neck yaw flips, head pitch stays, arms 12-13 / 14-15 swap with the same signs)."""
@@ -731,6 +741,7 @@ class SimCore:
         self.memory = ObjectMemory()
         self.mic = {"mode": "off", "hold_until": 0.0, "status": "voice off (needs agent.py --voice)"}
         self.steps: tuple | None = None                # (x, y, yaw) of the steps while they are out
+        self.people: dict[str, tuple] = {}             # stand-ins that are out: name -> (x, y, yaw, height)
         self.table: tuple | None = None                # (x, y) of the table's centre while it is out
         self.ledge_guard, self.guard = True, LedgeGuard(seed)      # do not walk off edges (ledge.py)
         self._guard_t, self._blocked, self._step_until, self._step_seen, self._look_t0 = -1.0, None, -1.0, None, -1e9
@@ -777,6 +788,7 @@ class SimCore:
             pb = wb.add_body(name="pusher", mocap=True, pos=PUSHER_PARK)
             pb.add_geom(name="pusher", type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[PUSHER_RADIUS, 0, 0],
                         rgba=[1.0, 0.35, 0.2, 0.55], contype=15, conaffinity=15, condim=3)
+            add_people(wb)
             tb = wb.add_body(name="table", mocap=True, pos=[0.0, 0.0, -2.0])
             tb.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX, pos=[0, 0, -0.02], size=[TABLE_LENGTH / 2, TABLE_WIDTH / 2, 0.02],
                         rgba=[0.62, 0.47, 0.33, 1.0], contype=15, conaffinity=15, condim=3)
@@ -841,6 +853,7 @@ class SimCore:
         self.upper_goal: dict[str, float] = {}
         self.upper_now: np.ndarray | None = None
         self.upper_expires = 0.0
+        self._go_t: float | None = None         # since when the robot has been told to move
         self.mimic_on = False   # playground/mimic.py streams /upper_pose only while this is on
         self.dadr = [int(m.joint(n).dofadr[0]) for n in SPEC.joint_names]
         self.trunk = m.body("trunk_base").id
@@ -918,6 +931,26 @@ class SimCore:
             out[i] = np.nan if own else np.inf if r < 0 else r
         return out
 
+    def distance_ahead(self) -> float:
+        """From the robot's centre to the nearest thing standing in its way, by the head's distance sensor (inf: nothing seen)."""
+        hid = self.model.body("head_pitch").id
+        R = self.data.xmat[hid].reshape(3, 3)
+        self._tof_pos = self.data.xpos[hid] + R @ SENSOR
+        a = (np.arange(ZONES) + 0.5) / ZONES * FOV - FOV / 2
+        el, az = np.meshgrid(a, a, indexing="ij")
+        dirs = np.stack([np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)], -1).reshape(-1, 3) @ R.T
+        r = self._tof(dirs)
+        x, y, yaw = self.robot_xy_yaw()
+        best = math.inf
+        for v, q in zip(dirs, r):
+            if np.isfinite(q) and q < RANGE:
+                p = self._tof_pos + v * q
+                fwd = math.cos(yaw) * (p[0] - x) + math.sin(yaw) * (p[1] - y)
+                left = -math.sin(yaw) * (p[0] - x) + math.cos(yaw) * (p[1] - y)
+                if p[2] > self.ground() + 0.05 and abs(left) < 0.25 and fwd > 0:
+                    best = min(best, fwd)
+        return best
+
     def _mind_edges(self, now: float):
         """Hold back any walk that leads over an edge; take the stairs walker for small steps."""
         if not self.ledge_guard or self.fallen:
@@ -956,9 +989,37 @@ class SimCore:
         if self._blocked is None:
             self._blocked = now
             self.log(f"not going on: {say}")
-        if b is not None and now - self._blocked > 2.0 and b.kind != "command":
+        if b is not None and now - self._blocked > 2.0 and b.kind not in ("command", "greeter"):
             b.finish("failed", say)
             self._end_behavior()
+
+    def place_person(self, name="Ada", x=None, y=None, yaw_deg=None, height_m=1.2, remove=False) -> dict:
+        """Put a stand-in person somewhere (default: 2 m ahead, facing the robot), move them or take them away."""
+        if name not in PEOPLE:
+            raise KeyError(f"unknown person {name!r}; use {', '.join(PEOPLE)}")
+        with self.lock:
+            if remove:
+                self.people.pop(name, None)
+                set_person(self, name, -40.0, 10.0 + PEOPLE.index(name), 0.0, 1.2)
+            else:
+                rx, ry, ryaw = self.robot_xy_yaw()
+                if x is None or y is None:
+                    x, y = rx + 2 * math.cos(ryaw), ry + 2 * math.sin(ryaw)
+                if math.hypot(x - rx, y - ry) < 0.3:
+                    raise RuntimeError("the robot is in the way")
+                yaw = math.atan2(ry - y, rx - x) if yaw_deg is None else math.radians(yaw_deg)
+                height = float(np.clip(height_m, 0.5, 2.0))
+                self.people[name] = (float(x), float(y), yaw, height)
+                set_person(self, name, x, y, yaw, height)
+            return {"people": self.people_info()}
+
+    def people_info(self) -> list[dict]:
+        return [{"name": n, "position": [round(x, 2), round(y, 2)], "yaw_deg": round(math.degrees(a)), "height_m": h}
+                for n, (x, y, a, h) in self.people.items()]
+
+    def greet_people(self) -> dict:
+        """Look for people and greet them until stopped: enrolled ones by name from 0.5 m, others with a wave."""
+        return self._start(Greeter())
 
     def place_table(self, remove=False) -> dict:
         """Put a table under the robot (with it and everything near it on top), or take it away."""
@@ -1298,10 +1359,22 @@ class SimCore:
         wanted = dict(PUSH_ARMS) if isinstance(b, PushObject) and b.phase == "push" and b.half >= 0.05 else {}
         if isinstance(b, Wave):
             wanted = b.pose(now)
-        if self.ledge_guard and self.guard.careful and self.cmd.any():
-            wanted["head_pitch"] = LOOK_DOWN           # watch the floor
+        if isinstance(b, Greeter) and not self.fallen and self.posture == "stand":
+            wanted = b.pose(now)
         if self.upper_goal and (self.upper_expires <= 0 or time.time() < self.upper_expires):
             wanted.update(self.upper_goal)      # a gesture / mimic asked for from outside wins
+        if self.ledge_guard and not self.fallen:        # nothing may turn its eyes off the floor while it walks
+            if self.guard.careful and self.cmd.any():
+                wanted["head_pitch"] = LOOK_DOWN
+            elif self.cmd[:2].any() and "head_pitch" in wanted:
+                wanted["head_pitch"] = max(wanted["head_pitch"], 0.0)
+        if not self.cmd.any():
+            self._go_t = None
+        elif self._go_t is None:
+            self._go_t = now
+        if "neck_yaw" in wanted and self._go_t is not None:
+            # the walker does not start with its head more than 10 deg to the right, and stops beyond about 20
+            wanted["neck_yaw"] = max(wanted["neck_yaw"], HEAD_RIGHT_MAX) if now - self._go_t > HEAD_START_S else 0.0
         active = bool(wanted)
         if not active and self.upper_now is None:
             return target
@@ -1877,6 +1950,7 @@ class SimCore:
                 "behaviour": b.info(float(d.time)) if b else None,
                 "policy": self.policy_info(), "driving": getattr(self._driving, "name", None),
                 "stairs_mode": self.stairs_mode, "steps": self.steps_info(), "table": self.table_info(),
+                "people": self.people_info(),
                 "ledge_guard": {"on": self.ledge_guard, "edge_seen": self.guard.careful, "holding_back": self._blocked is not None},
                 "pusher": {"enabled": self.pusher_enabled,
                            "position": [round(float(v), 3) for v in d.mocap_pos[self.pusher_mocap]]},

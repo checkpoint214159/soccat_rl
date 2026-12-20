@@ -81,7 +81,12 @@ here in CPU MuJoCo, so check they still work after copying them in.
   (optional `direction_deg`, `to`, `foot`). It lines the ball up with a foot and runs the trained kick `v15-kick`.
 - **Chase the ball** (button or `POST /chase_ball`): finds a ball, kicks it and looks for it again until stopped, or until
   none is in sight.
-- **Look** (`POST /look {"yaw_deg": 30, "pitch_deg": 0}`): points the head for some seconds, also while walking.
+- **Look** (`POST /look {"yaw_deg": 30, "pitch_deg": 0}`): points the head for some seconds. While walking it turns
+  at most 17 deg to the right: the trained walker freezes with its head further that way (to the left is fine).
+  With "Keep off edges" on it does not look up while walking.
+- **Greet people**: "Put the person 2 m ahead", then "Greet people" (`POST /people`, `POST /greet_people`). It looks around,
+  walks up to about 0.5 m from someone it knows, waves and says the name, and backs off; it only waves at a stranger. The
+  people are stand-ins and their detection is simulated (`greeter.py`): nothing recognises a real face yet.
 - **Edges**: "Put the robot on a table" to try it. Any walk stops before an edge (`ledge.py`), while small steps down (8 mm)
   are walked over with the stairs walker. It uses only a simulated 8x8 distance sensor in the head, which sees the floor from
   45 cm ahead, so it remembers the floor it has seen. It does not help against shoves, or an edge close behind a robot that

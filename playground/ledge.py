@@ -59,9 +59,8 @@ class LedgeGuard:
                     break
                 p = pos + v * min(dist, RANGE)
                 z = p[2] - feet[2]
-                if not math.isinf(dist) and z > UP_BAND:              # something stands there: floor up to it
-                    self._fill(last, np.array([p[0], p[1], last[2]]))
-                    break
+                if not math.isinf(dist) and z > UP_BAND:              # something stands there: says nothing about the floor
+                    break                                              # (it may stand beyond the edge)
                 if math.isinf(dist) or z < -DOWN_BAND:                   # no floor where this ray meets the floor's height
                     t = (feet[2] - pos[2]) / v[2]
                     if t < RANGE:

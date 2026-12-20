@@ -45,6 +45,14 @@ def test_small_step_down_is_allowed(pitch):
         assert pitch == 0.0 or "step" in said       # with the head level the readings are too few to be sure of 8 mm
 
 
+def test_somebody_beyond_the_edge_is_no_floor():
+    def scene(x):                                   # a table's edge at 0, a person 0.3 m further on
+        return 0.0 if x < 0 else 1.0 if 0.3 < x < 0.5 else -0.75
+    for pitch in (0.0, LOOK_DOWN):
+        said = walk(LedgeGuard(), scene, pitch=pitch)
+        assert next(x for x, w in said if w) < -0.12
+
+
 def test_flat_floor_is_left_alone():
     for seed in range(5):
         assert {w for _, w in walk(LedgeGuard(seed), lambda x: 0.0, x1=0.5)} == {None}

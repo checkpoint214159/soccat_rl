@@ -150,6 +150,19 @@ def chase_ball(kicks: int | None = None, wait: bool = True) -> dict:
 
 
 @mcp.tool()
+def place_person(name: str = "Ada", x: float | None = None, y: float | None = None, yaw_deg: float | None = None,
+                 height_m: float = 1.2, remove: bool = False) -> dict:
+    """Put a stand-in person (Ada, Ben: enrolled; stranger: not) at world x, y; default 2 m ahead, facing the robot."""
+    return _call("POST", "/people", {"name": name, "x": x, "y": y, "yaw_deg": yaw_deg, "height_m": height_m, "remove": remove})
+
+
+@mcp.tool()
+def greet_people() -> dict:
+    """Look for people and greet them until stopped: enrolled ones by name from 0.5 m, others with a wave from afar."""
+    return _call("POST", "/greet_people", {})
+
+
+@mcp.tool()
 def look(yaw_deg: float = 0.0, pitch_deg: float = 0.0, seconds: float = 5.0) -> dict:
     """Point the head: yaw + = left, pitch + = down (it moves -15..10 deg), for some seconds, also while walking."""
     return _call("POST", "/look", {"yaw_deg": yaw_deg, "pitch_deg": pitch_deg, "seconds": seconds})
