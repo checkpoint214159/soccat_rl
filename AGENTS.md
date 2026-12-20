@@ -66,6 +66,9 @@ Never launch a long run without one.
   13D command block `[twist(3), head_pose(4), body_pose(6)]`, in that order.
   An env that doesn't use a command slot ZERO-PADS it (keep the obs term,
   sample tiny ranges) — never delete a slot.
+  SoCCat has its own layout, 68D (54 proprioception + twist 3, head 2, sit flag 1, body 6, gait clock 2):
+  `docs/obs_contract.md`. Every SoCCat task gets it from `tasks/soccat_commands.py`; its gait clock always
+  runs, never pad it.
 - **Joint layout** (14 servos, ctrl idx = joint idx on walk/groundcontact
   models): 0–4 left leg (hip_yaw, hip_roll, hip_pitch, knee, ankle), 5–8
   neck/head (neck_pitch, head_pitch, head_yaw, head_roll), 9–13 right leg.

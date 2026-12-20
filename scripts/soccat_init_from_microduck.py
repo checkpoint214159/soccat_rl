@@ -1,13 +1,14 @@
 """Start a SoCCat policy from a trained microduck policy (warm start across robots).
 
 Copies a microduck actor (ONNX: obs normalizer + 61-512-256-128-14 ELU MLP, as microduck's policy set ships)
-into a SoCCat rsl_rl checkpoint of the same architecture (67 -> 16), joint by joint:
+into a SoCCat rsl_rl checkpoint of the same architecture (68 -> 16), joint by joint:
 
     SoCCat legs 0-4 / 5-9  <- microduck legs 0-4 / 9-13 (same joints, same axes and signs)
     SoCCat neck_yaw (10)   <- microduck head_yaw (7)
     SoCCat head_pitch (11) <- microduck head_pitch (6)
     SoCCat arms (12-15)    <- nothing: zero input weights, zero output (the arms hold their rest pose)
-    microduck neck_pitch, head_roll: dropped (their inputs read as their normalizer mean)
+    microduck neck_pitch, head_roll: dropped (their inputs and commands read as their normalizer mean)
+    SoCCat commands: twist and body pose as microduck's; sit flag and gait clock: ignored (zero weights)
 
 The two robots' default poses differ (microduck hip roll +-0.087, head pitch 0.349); those offsets are folded
 into the normalizer means (joint position and last-action inputs) and the output biases, so for every mapped
@@ -29,13 +30,17 @@ import onnx
 import torch
 from onnx import numpy_helper
 
+from mjlab_microduck.robot.specs import get_spec
+
 MD_DEF = np.array([0.0, -0.087, -0.458, -0.005, 0.453, 0.349, 0.349, 0.0, 0.0, 0.0, 0.087, 0.458, 0.005, -0.453])
 SC_DEF = np.array([0.0, 0.0, -0.4579, -0.0049, 0.453, 0.0, 0.0, 0.4579, 0.0049, -0.453, 0, 0, 0, 0, 0, 0])
 SC_FROM_MD = {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 9, 6: 10, 7: 11, 8: 12, 9: 13, 10: 7, 11: 6}
 NJ_MD, NJ_SC = 14, 16
-# obs layout: ang_vel 3, gravity 3, joint pos N, joint vel N, last action N, commands 13
+MD, SC = get_spec("microduck"), get_spec("soccat")
+N_SC = SC.obs_len
+# obs layout: ang_vel 3, gravity 3, joint pos N, joint vel N, last action N, command blocks (robot/specs.py)
 def _blocks(n):
-    return {"pos": 6, "vel": 6 + n, "act": 6 + 2 * n, "cmd": 6 + 3 * n}
+    return {"pos": 6, "vel": 6 + n, "act": 6 + 2 * n}
 
 
 def load_onnx_actor(path):
@@ -53,20 +58,23 @@ def convert(onnx_path, template_path, out_path, std_init):
     assert mean.shape == (61,) and layers[-1][0].shape == (NJ_MD, 128), "expects a 61-D, 14-joint microduck actor"
     ck = torch.load(template_path, map_location="cpu", weights_only=False)
     a = ck["actor_state_dict"]
-    assert a["mlp.0.weight"].shape == (512, 67) and a["mlp.6.weight"].shape == (NJ_SC, 128), "expects a 67-D, 16-joint SoCCat actor"
+    assert a["mlp.0.weight"].shape == (512, N_SC) and a["mlp.6.weight"].shape == (NJ_SC, 128), f"expects a {N_SC}-D, 16-joint SoCCat actor"
 
     md, sc = _blocks(NJ_MD), _blocks(NJ_SC)
     col = {i: i for i in range(6)}  # SoCCat input column -> microduck input column
-    off = np.zeros(67)              # x_md = x_sc + off (default-pose offsets)
+    off = np.zeros(N_SC)            # x_md = x_sc + off (default-pose offsets)
     for s, m in SC_FROM_MD.items():
         c = SC_DEF[s] - MD_DEF[m]
         col[sc["pos"] + s], off[sc["pos"] + s] = md["pos"] + m, c
         col[sc["vel"] + s] = md["vel"] + m
         col[sc["act"] + s], off[sc["act"] + s] = md["act"] + m, c
-    for k in range(13):
-        col[sc["cmd"] + k] = md["cmd"] + k
+    for block in ("twist", "body_pose"):
+        s, m = SC.obs_slice(block), MD.obs_slice(block)
+        col.update(zip(range(s.start, s.stop), range(m.start, m.stop)))
+    s, m = SC.obs_slice("head_pose").start, MD.obs_slice("head_pose").start
+    col[s], col[s + 1] = m + 2, m + 1   # neck_yaw <- head_yaw, head_pitch <- head_pitch (offsets from the default pose)
 
-    W0 = np.zeros((512, 67)); n_mean = np.zeros(67); n_std = np.ones(67)
+    W0 = np.zeros((512, N_SC)); n_mean = np.zeros(N_SC); n_std = np.ones(N_SC)
     for s, m in col.items():
         W0[:, s] = layers[0][0][:, m]
         n_mean[s] = mean[m] - off[s]
@@ -91,13 +99,15 @@ def convert(onnx_path, template_path, out_path, std_init):
     import onnxruntime as ort
     sess = ort.InferenceSession(onnx_path)
     rng = np.random.default_rng(0)
-    x_sc = rng.normal(0, 0.3, (256, 67)).astype(np.float32)
+    x_sc = rng.normal(0, 0.3, (256, N_SC)).astype(np.float32)
     x_md = np.zeros((256, 61), np.float32)
     for s, m in col.items():
         x_md[:, m] = x_sc[:, s] + off[s]
     for m in (5, 8):  # microduck neck_pitch, head_roll: SoCCat has none -> their mean
         for blk in ("pos", "vel", "act"):
             x_md[:, md[blk] + m] = mean[md[blk] + m]
+    for m in (MD.obs_slice("head_pose").start, MD.obs_slice("head_pose").start + 3):   # and their commands
+        x_md[:, m] = mean[m]
     y_md = np.concatenate([sess.run(None, {sess.get_inputs()[0].name: x_md[i:i + 1]})[0] for i in range(len(x_md))])
 
     def actor(x):

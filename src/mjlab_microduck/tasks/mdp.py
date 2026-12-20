@@ -1,5 +1,6 @@
 """MDP functions for microduck tasks"""
 
+import copy as _copy
 import math
 import os
 from dataclasses import dataclass as _dataclass
@@ -6722,6 +6723,39 @@ class SitStandCommandCfg(UniformVelocityCommandCfg):
 
     def build(self, env: ManagerBasedRlEnv) -> "SitStandCommand":
         return SitStandCommand(self, env)
+
+
+class SoccatPostureCommand(SitStandCommand):
+    """SitStandCommand for SoCCat's 1-value `posture` block: command = [sit_flag]."""
+
+    @property
+    def command(self) -> torch.Tensor:
+        return self.vel_command_b[:, :1]
+
+
+@_dataclass(kw_only=True)
+class SoccatPostureCommandCfg(SitStandCommandCfg):
+    class_type: type = SoccatPostureCommand
+
+    def build(self, env: ManagerBasedRlEnv) -> "SoccatPostureCommand":
+        return SoccatPostureCommand(self, env)
+
+
+# Tiny sampling ranges for a twist command a task doesn't use (the standup env's, proven on hardware).
+PAD_TWIST = {"lin_vel_x": (-0.01, 0.01), "lin_vel_y": (-0.01, 0.01), "ang_vel_z": (-0.05, 0.05)}
+
+
+def pad_twist(twist) -> None:
+    """Make a velocity command cfg an unused slot: tiny values around zero, never exactly zero."""
+    twist.rel_standing_envs = 0.0
+    twist.rel_heading_envs = 0.0
+    twist.rel_turn_in_place_envs = 0.0
+    twist.heading_command = False
+    twist.ranges = _copy.deepcopy(twist.ranges)
+    twist.ranges.heading = None
+    twist.debug_vis = False
+    for k, v in PAD_TWIST.items():
+        setattr(twist.ranges, k, v)
 
 
 def _posture_blend(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:

@@ -25,7 +25,7 @@ term, head / body pose tracking, upright) and every walking curriculum. A skill 
 
 Commands: all blocks stay in the observation (the contract: slots are padded, never removed) and are
 sampled in tiny ranges around zero, so their inputs stay alive and deployment can feed zeros
-(`pad_commands`). A skill that USES a block widens its ranges again.
+(`pad_commands`). A skill that USES a block widens its ranges again. SoCCat's gait clock always runs.
 """
 
 from __future__ import annotations
@@ -58,9 +58,9 @@ BASE_REGULARIZERS = ("action_rate_l2", "dof_pos_limits", "self_collisions", "bod
 # Curricula that only shape DR, kept for every skill.
 BASE_CURRICULA = ("com_range", "head_com_range")
 
-# Tiny sampling ranges for a command a skill doesn't use (the standup env's, proven on hardware).
-PAD_TWIST = {"lin_vel_x": (-0.01, 0.01), "lin_vel_y": (-0.01, 0.01), "ang_vel_z": (-0.05, 0.05)}
-PAD_POSE = 0.01  # rad / m, every head_pose and body_pose slot
+# Tiny sampling ranges for a command a skill doesn't use.
+PAD_TWIST = microduck_mdp.PAD_TWIST
+PAD_POSE = 0.01  # rad / m / flag, every head_pose, posture and body_pose slot
 
 # The mirror function of each robot's observation layout (tasks/symmetry.py).
 MIRROR_FUNCS = {
@@ -112,21 +112,15 @@ def make_skill_env_cfg(
     return cfg
 
 
-def pad_commands(cfg: ManagerBasedRlEnvCfg, blocks=("twist", "head_pose", "body_pose")) -> None:
+def pad_commands(cfg: ManagerBasedRlEnvCfg, blocks=("twist", "head_pose", "posture", "body_pose")) -> None:
     """Sample the given command blocks in tiny ranges around zero: kept in the observation, never
-    exactly zero during training, ignored by the skill. Deployment feeds zeros."""
+    exactly zero during training, ignored by the skill. Deployment feeds zeros. Blocks the robot
+    doesn't have are skipped. SoCCat's gait clock is never padded: it runs in every task
+    (soccat_commands.py)."""
     if "twist" in blocks:
-        twist = cfg.commands["twist"]
-        twist.rel_standing_envs = 0.0
-        twist.rel_heading_envs = 0.0
-        twist.rel_turn_in_place_envs = 0.0
-        twist.heading_command = False
-        twist.ranges.heading = None
-        twist.debug_vis = False
-        for k, v in PAD_TWIST.items():
-            setattr(twist.ranges, k, v)
-    for name in ("head_pose", "body_pose"):
-        if name in blocks:
+        microduck_mdp.pad_twist(cfg.commands["twist"])
+    for name in ("head_pose", "posture", "body_pose"):
+        if name in blocks and name in cfg.commands:
             command = cfg.commands[name]
             command.ranges = tuple((-PAD_POSE, PAD_POSE) for _ in command.ranges)
             command.zero_command_prob = 0.0

@@ -46,7 +46,7 @@ def test_commands_are_padded_tiny_and_never_zero(robot_cfg):
     twist = cfg.commands["twist"]
     assert (twist.ranges.lin_vel_x, twist.ranges.lin_vel_y, twist.ranges.ang_vel_z) == tuple(sb.PAD_TWIST.values())
     assert twist.rel_standing_envs == 0.0 and twist.rel_turn_in_place_envs == 0.0
-    for name in ("head_pose", "body_pose"):
+    for name in {"head_pose", "posture", "body_pose"} & set(cfg.commands):
         c = cfg.commands[name]
         assert all(r == (-sb.PAD_POSE, sb.PAD_POSE) for r in c.ranges)
         assert c.zero_command_prob == 0.0

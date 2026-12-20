@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from mjlab_microduck.robot.specs import MICRODUCK, RobotSpec, get_spec, spec_for_onnx
+from mjlab_microduck.robot.specs import MICRODUCK, SOCCAT_LEGACY_OBS_LENS, RobotSpec, get_spec, spec_for_onnx
 
 SCHEMA_VERSION = 2
 # `duck_ipc_proto`: the daemon refuses a policy whose manifest disagrees with these, and refuses
@@ -336,6 +336,8 @@ def check_onnx(path: Path, robot: RobotSpec | str | None = None) -> OnnxShape:
         legacy = (
             " (a 51-D policy is the legacy 3-value-command family, which the daemon refuses)"
             if spec is MICRODUCK
+            else " (a SoCCat policy from before issue #7: convert it with scripts/soccat_convert_layout.py)"
+            if spec.name == "soccat" and shape.obs_len in SOCCAT_LEGACY_OBS_LENS
             else ""
         )
         raise ManifestError(

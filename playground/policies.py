@@ -12,19 +12,25 @@ STAND pose, once per 50 Hz control step. Anything with this interface can be plu
 
 Register it in playground/policies.json as {"name": ..., "python": "module.path:ClassName"} (the
 module must be importable, e.g. put it in playground/), or drop an ONNX in a --policy-dir.
-ONNX policies with a 67-D input are plain velocity policies; 69-D ones also get the gait clock.
+ONNX policies have SoCCat's 68 inputs (docs/obs_contract.md). Older ones with 67, or 69 with the gait clock,
+still run as they are.
 """
 
 from __future__ import annotations
 
 import importlib
 import json
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from mjlab_microduck.robot.specs import SOCCAT_LEGACY_OBS_LENS, get_spec  # noqa: E402
+
+SPEC = get_spec("soccat")   # the observation layout is the same for every SoCCat model
 REF_GAIT = ROOT / "src/mjlab_microduck/robot/soccat/ref_gait.npz"
 DEFAULT_LIMITS = {"vx": (-0.2, 0.3), "vy": (-0.15, 0.15), "wz": (-1.0, 1.0)}
 
@@ -40,7 +46,7 @@ class Signals:
 
 
 class OnnxVelocityPolicy:
-    """An exported SoCCat velocity policy (obs normalizer baked in), 67-D or 69-D (gait clock)."""
+    """An exported SoCCat velocity policy (obs normalizer baked in): 68-D, or the older 67-D / 69-D (gait clock)."""
 
     def __init__(self, path: str | Path, name: str | None = None, description: str = "",
                  limits: dict | None = None, clock_period: float | None = None):
@@ -50,10 +56,11 @@ class OnnxVelocityPolicy:
         self.sess = ort.InferenceSession(str(self.path), providers=["CPUExecutionProvider"])
         self.in_name = self.sess.get_inputs()[0].name
         self.obs_dim = int(self.sess.get_inputs()[0].shape[-1])
-        if self.obs_dim not in (67, 69):
-            raise ValueError(f"{self.path}: expected a 67-D or 69-D SoCCat policy, got {self.obs_dim}-D")
+        if self.obs_dim not in (SPEC.obs_len, *SOCCAT_LEGACY_OBS_LENS):
+            raise ValueError(f"{self.path}: expected a {SPEC.obs_len}-D SoCCat policy (or an older 67-D / 69-D one), "
+                             f"got {self.obs_dim}-D")
         self.clock_period = None
-        if self.obs_dim == 69:
+        if self.obs_dim != 67:   # the clock is the last block; today's layout always has it
             self.clock_period = clock_period or float(np.load(REF_GAIT)["period"])
         # a combined walk-and-sit policy says which input its sit flag is (scripts/soccat_combine_walk_sit.py)
         # (and, with the get-up learnt too, its get-up flag: scripts/soccat_combine_skills.py)
@@ -70,7 +77,9 @@ class OnnxVelocityPolicy:
 
     def act(self, s: Signals, cmd: np.ndarray, sit: bool = False, getup: bool = False) -> np.ndarray:
         parts = [s.gyro, s.gravity, s.joint_pos, s.joint_vel, self.last_action,
-                 np.asarray(cmd, dtype=np.float32), np.zeros(10, dtype=np.float32)]
+                 np.asarray(cmd, dtype=np.float32)]
+        n_clock = 2 if self.clock_period else 0
+        parts.append(np.zeros(self.obs_dim - sum(map(len, parts)) - n_clock, dtype=np.float32))   # head, sit flag, body
         if self.clock_period:
             a = 2 * np.pi * self.phase
             parts.append(np.array([np.sin(a), np.cos(a)], dtype=np.float32))

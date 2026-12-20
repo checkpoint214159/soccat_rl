@@ -262,16 +262,35 @@ def test_every_command_block_mirrors_slot_by_slot():
                 assert sorted(b.mirror_perm) == list(range(b.size)), b.name
 
 
-@pytest.mark.parametrize("make", ["velocity", "mimic"])
-def test_soccat_env_observes_the_spec_blocks_in_order(make):
-    """The env's actor command terms are the spec's blocks, in the spec's order (+ the Mimic gait clock
-    last). If the env and the spec disagree, the mirror table and the exported layout are both wrong."""
-    from mjlab_microduck.tasks.soccat_mimic import make_soccat_mimic_env_cfg
-    from mjlab_microduck.tasks.soccat_velocity_env_cfg import make_soccat_velocity_env_cfg
-    from mjlab_microduck.tasks.symmetry import GAIT_CLOCK
+def test_soccat_layout_is_the_contract():
+    """docs/obs_contract.md, number by number. A change here breaks every trained policy."""
+    spec = get_spec("soccat")
+    assert spec.obs_len == 68
+    at = {b.name: (spec.obs_slice(b.name).start, spec.obs_slice(b.name).stop) for b in spec.command}
+    assert at == {"twist": (54, 57), "head_pose": (57, 59), "posture": (59, 60), "body_pose": (60, 66),
+                  "gait_clock": (66, 68)}
 
-    cfg = (make_soccat_velocity_env_cfg if make == "velocity" else make_soccat_mimic_env_cfg)()
-    terms = list(cfg.observations["actor"].terms.values())
-    commands = [t.params["command_name"] for t in terms[5:]]
-    expect = [b.name for b in get_spec("soccat").command] + ([GAIT_CLOCK.name] if make == "mimic" else [])
-    assert commands == expect
+
+SOCCAT_TASKS = ("Mjlab-Velocity-Flat-SoCCat", "Mjlab-Velocity-Flat-SoCCat-V15-QuietArms",
+                "Mjlab-SitStand-Flat-SoCCat-V15-Crouch", "Mjlab-StandUp-Flat-SoCCat-V15", "Mjlab-Rise-Flat-SoCCat-V15")
+
+
+def test_every_soccat_task_observes_the_spec_blocks_in_order():
+    """Each task's actor command terms are the spec's blocks, in the spec's order, and the gait clock runs.
+    If a task and the spec disagree, the mirror table and the exported layout are both wrong."""
+    import mjlab_microduck.tasks  # noqa: F401
+    from mjlab.tasks.registry import list_tasks, load_env_cfg
+    from mjlab_microduck.tasks.soccat_commands import OBS_TERMS, GaitClockCommandCfg
+
+    tasks = [t for t in list_tasks() if "SoCCat" in t]
+    assert set(SOCCAT_TASKS) <= set(tasks)
+    blocks = [b.name for b in get_spec("soccat").command]
+    for task in tasks:
+        for play in (False, True):
+            cfg = load_env_cfg(task, play=play)
+            terms = cfg.observations["actor"].terms
+            assert [t.params["command_name"] for t in list(terms.values())[5:]] == blocks, task
+            assert list(terms)[5:] == [OBS_TERMS[b] for b in blocks], task
+            assert set(OBS_TERMS.values()) <= set(cfg.observations["critic"].terms), task
+            assert isinstance(cfg.commands["gait_clock"], GaitClockCommandCfg), task
+            assert len(cfg.commands["head_pose"].ranges) == 2, task

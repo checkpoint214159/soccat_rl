@@ -57,13 +57,23 @@ class CommandBlock:
 TWIST = CommandBlock("twist", (1.0, -1.0, -1.0))
 HEAD_POSE_4 = CommandBlock("head_pose", (1.0, 1.0, -1.0, -1.0))
 BODY_POSE = CommandBlock("body_pose", (1.0, -1.0, 1.0, -1.0, 1.0, -1.0))
+# SoCCat only: its 2 head joints [neck_yaw, head_pitch]; posture = [sit flag] (1 = sit and stay seated, 0 = stand
+# up / walk); the gait clock [sin 2 pi phase, cos 2 pi phase]. Under the mirror the other foot leads, i.e. the
+# phase moves half a cycle, which negates both clock values.
+HEAD_POSE_2 = CommandBlock("head_pose", (-1.0, 1.0))
+POSTURE = CommandBlock("posture", (1.0,))
+GAIT_CLOCK = CommandBlock("gait_clock", (-1.0, -1.0))
 
 # Microduck: fixed, part of the daemon's 61-D contract.
 MICRODUCK_COMMAND: tuple[CommandBlock, ...] = (TWIST, HEAD_POSE_4, BODY_POSE)
-# SoCCat: PLACEHOLDER, Microduck's blocks as they are, until the team agrees SoCCat's layout
-# (issue #7, docs/obs_contract.md). Every tool reads it from here: changing the layout is this edit.
-SOCCAT_COMMAND: tuple[CommandBlock, ...] = (TWIST, HEAD_POSE_4, BODY_POSE)
+# SoCCat (docs/obs_contract.md): 14 values, 68 inputs in all. The envs build the same blocks in
+# tasks/soccat_commands.py (tests/test_soccat_specs.py checks that they agree).
+SOCCAT_COMMAND: tuple[CommandBlock, ...] = (TWIST, HEAD_POSE_2, POSTURE, BODY_POSE, GAIT_CLOCK)
 SOCCAT_COMMAND_DIM = sum(b.size for b in SOCCAT_COMMAND)
+# Before issue #7, SoCCat policies used Microduck's blocks (67 inputs), the Mimic walkers with the gait clock
+# after them (69). Their widths differ from today's 68, so the width alone tells them apart.
+# scripts/soccat_convert_layout.py converts such a policy.
+SOCCAT_LEGACY_OBS_LENS = (67, 69)
 
 
 @dataclass(frozen=True)

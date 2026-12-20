@@ -217,10 +217,6 @@ _SIDES = (("left_", "right_"), ("right_", "left_"))
 # about -M a.
 _M = np.diag([1.0, -1.0, 1.0])
 
-# The gait clock [sin 2 pi phase, cos 2 pi phase] (soccat_mimic.py). Under the mirror the other foot
-# leads, i.e. the phase moves half a cycle, which negates both values.
-GAIT_CLOCK = CommandBlock("gait_clock", (-1.0, -1.0))
-
 
 def mirror_name(name: str) -> str:
     for a, b in _SIDES:
@@ -295,7 +291,7 @@ def obs_mirror(n_joints: int, joint_perm, joint_sign,
 
 def make_mirror_fn(robot: str, extra_blocks: tuple[CommandBlock, ...] = ()):
     """An rsl_rl mirror function for `robot`'s spec layout (+ `extra_blocks` appended after the
-    command, such as the gait clock). Joint tables come from the env's own model on first call,
+    command, for an experiment outside the contract). Joint tables come from the env's own model on first call,
     so it serves every model version; a mismatch between table and observation width is an error.
     """
     spec: RobotSpec = get_spec(robot)
@@ -332,4 +328,4 @@ def make_mirror_fn(robot: str, extra_blocks: tuple[CommandBlock, ...] = ()):
 
 
 soccat_symmetry = make_mirror_fn("soccat")
-soccat_clock_symmetry = make_mirror_fn("soccat", (GAIT_CLOCK,))
+soccat_clock_symmetry = soccat_symmetry  # the gait clock is part of the layout now; kept for the task cfgs that name it

@@ -40,8 +40,30 @@ def test_skill_cfgs_use_soccat_layout():
             assert idx is None or max(idx) < 16, name
             assert "head_pose" not in name, name
     rump = S.make_soccat_sitstand_env_cfg("rump_sit")
-    assert rump.commands["twist"].sit_z == C.SOCCAT_V15_POSE_Z["rump_sit"]
+    assert rump.commands["posture"].sit_z == C.SOCCAT_V15_POSE_Z["rump_sit"]
     assert rump.rewards["posture_composite"].params["sit_pitch"] < 0  # leans back onto the shell
+
+
+def test_the_sit_flag_is_in_the_posture_block():
+    """Every posture term follows `posture`; none is left on the twist, which is padding here."""
+    from mjlab_microduck.tasks import mdp, soccat_skills_env_cfg as S
+    cfg = S.make_soccat_sitstand_env_cfg("crouch_sit")
+    assert isinstance(cfg.commands["posture"], mdp.SoccatPostureCommandCfg)
+    assert not isinstance(cfg.commands["twist"], mdp.SitStandCommandCfg)
+    assert cfg.commands["twist"].ranges.lin_vel_x == mdp.PAD_TWIST["lin_vel_x"]
+    names = {n: t.params["command_name"] for n, t in cfg.rewards.items() if "command_name" in t.params}
+    assert len(names) >= 9 and set(names.values()) == {"posture"}, names
+    assert cfg.events["seated_tip"].params["posture_command_name"] == "posture"
+    # Microduck's own task is untouched
+    from mjlab_microduck.tasks.microduck_sitstand_env_cfg import make_microduck_sitstand_env_cfg
+    assert type(make_microduck_sitstand_env_cfg().commands["twist"]) is mdp.SitStandCommandCfg
+
+
+def test_export_names_the_sit_flag_only_for_policies_trained_on_it():
+    from mjlab_microduck.export import _posture_metadata
+    from mjlab_microduck.tasks import soccat_skills_env_cfg as S
+    assert _posture_metadata(S.make_soccat_sitstand_env_cfg("crouch_sit")) == {"sit_flag_obs": "59"}
+    assert _posture_metadata(S.make_soccat_standup_env_cfg()) == {}
 
 
 ONNX = Path(__file__).resolve().parents[2] / "policies/.cache/microduck-baseline/alpha_stand.onnx"
@@ -55,10 +77,10 @@ def test_microduck_weight_transfer_is_exact(tmp_path):
     import soccat_init_from_microduck as conv
     g = torch.Generator().manual_seed(0)
     lin = lambda o, i: {"weight": torch.randn(o, i, generator=g), "bias": torch.zeros(o)}
-    actor = {"obs_normalizer._mean": torch.zeros(1, 67), "obs_normalizer._var": torch.ones(1, 67),
-             "obs_normalizer._std": torch.ones(1, 67), "obs_normalizer.count": torch.tensor(1.0),
+    actor = {"obs_normalizer._mean": torch.zeros(1, 68), "obs_normalizer._var": torch.ones(1, 68),
+             "obs_normalizer._std": torch.ones(1, 68), "obs_normalizer.count": torch.tensor(1.0),
              "distribution.std_param": torch.ones(16)}
-    for k, (o, i) in {0: (512, 67), 2: (256, 512), 4: (128, 256), 6: (16, 128)}.items():
+    for k, (o, i) in {0: (512, 68), 2: (256, 512), 4: (128, 256), 6: (16, 128)}.items():
         for p, v in lin(o, i).items():
             actor[f"mlp.{k}.{p}"] = v
     tpl = tmp_path / "tpl.pt"

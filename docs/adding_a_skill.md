@@ -26,7 +26,8 @@ What a skill must respect:
 
 - **The observation contract** ([`docs/obs_contract.md`](obs_contract.md)). Every skill for a robot reads
   the same inputs in the same order: body sensing, then the command blocks. A skill that doesn't use a
-  command block still has it. You never add, remove or reorder inputs in a skill.
+  command block still has it. You never add, remove or reorder inputs in a skill. On SoCCat, the last
+  block is a gait clock that always runs; a skill that doesn't need it can ignore it.
 - **The same simulated robot.** Domain randomisation, sensor noise and delays and the actuator model
   must match the other skills, or the policy works in the viewer and fails on the robot. You get this
   for free by starting from the base config (step 3).

@@ -342,7 +342,7 @@ from .soccat_experiments import (
 )
 from .symmetry import with_symmetry
 
-# Mirror loss on (tasks/symmetry.py): the plain SoCCat layout, and with the gait clock (Mimic tasks).
+# Mirror loss on (tasks/symmetry.py). Both names are the same function: every SoCCat task has the gait clock.
 _SOCCAT_SYM = "mjlab_microduck.tasks.symmetry.soccat_symmetry"
 _SOCCAT_CLOCK_SYM = "mjlab_microduck.tasks.symmetry.soccat_clock_symmetry"
 for _suffix, _mk, _rl in (

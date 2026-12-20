@@ -189,8 +189,8 @@ The full list of routes is in `api.py`.
 
 `policies.json` lists the named policies; the `default` key picks the one used at start-up.
 - **An ONNX policy**: add `{"name", "onnx", "description", "limits"}`.
-  - 67-D inputs are plain velocity policies.
-  - 69-D inputs get the gait clock (period from the reference gait).
+  - 68-D inputs are today's layout (`docs/obs_contract.md`).
+  - Older policies still run: 67-D without the gait clock, 69-D with it.
 - **Something that isn't an ONNX velocity policy** (a different observation, a model-based
   controller, a student net): write a class with `reset()` and `act(signals, cmd) -> 16 joint
   offsets from STAND`. The interface is described at the top of `policies.py`. Register it as

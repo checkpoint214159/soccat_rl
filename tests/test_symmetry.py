@@ -29,16 +29,15 @@ def model_of(spec):
     return mujoco.MjModel.from_xml_path(str(spec.scene_xml))
 
 
-def old_soccat_obs_tables(extra: int, phase_shift: bool):
-    """The pre-#7 SoCCat observation table (soccat_experiments._obs_tables), for comparison."""
+def soccat_obs_tables():
+    """SoCCat's whole observation table written out by hand: the one the Sym tasks trained with before issue #7
+    (sensing, twist, body pose, clock), with the 2 head slots and the sit flag of today's layout."""
     perm, sign = [0, 1, 2, 3, 4, 5], [-1.0, 1.0, -1.0, 1.0, -1.0, 1.0]
     for base in (6, 22, 38):
         perm += [base + j for j in SOCCAT_JOINT_PERM]
         sign += SOCCAT_JOINT_SIGN
-    perm += list(range(54, 67))
-    sign += [1.0, -1.0, -1.0] + [1.0, 1.0, -1.0, -1.0] + [1.0, -1.0, 1.0, -1.0, 1.0, -1.0]
-    perm += list(range(67, 67 + extra))
-    sign += [-1.0 if phase_shift else 1.0] * extra
+    perm += list(range(54, 68))
+    sign += [1.0, -1.0, -1.0] + [-1.0, 1.0] + [1.0] + [1.0, -1.0, 1.0, -1.0, 1.0, -1.0] + [-1.0, -1.0]
     return perm, sign
 
 
@@ -80,11 +79,10 @@ def test_joint_mirror_rejects_a_non_mirrored_pair():
 
 # -- whole observation ------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("extra, phase_shift", [((), False), ((sym.GAIT_CLOCK,), True)])
-def test_soccat_obs_table_matches_pre_issue7_table(extra, phase_shift):
+def test_soccat_obs_table_matches_hand_written():
     spec = get_spec("soccat")
     jp, js = sym.joint_mirror(model_of(spec), spec.joint_names)
-    assert sym.obs_mirror(len(jp), jp, js, spec.command + extra) == old_soccat_obs_tables(len(extra) * 2, phase_shift)
+    assert sym.obs_mirror(len(jp), jp, js, spec.command) == soccat_obs_tables()
 
 
 def test_microduck_obs_table_from_blocks_matches_hand_written():
@@ -99,14 +97,14 @@ def fake_env(spec):
     return SimpleNamespace(unwrapped=unwrapped)
 
 
-@pytest.mark.parametrize("fn, extra", [(sym.soccat_symmetry, 0), (sym.soccat_clock_symmetry, 2)])
-def test_mirror_twice_is_identity(fn, extra):
+def test_mirror_twice_is_identity():
+    fn = sym.soccat_symmetry
     spec = get_spec("soccat")
     env = fake_env(spec)
-    obs = TensorDict({"actor": torch.randn(5, spec.obs_len + extra), "critic": torch.randn(5, 7)}, batch_size=[5])
+    obs = TensorDict({"actor": torch.randn(5, spec.obs_len), "critic": torch.randn(5, 7)}, batch_size=[5])
     act = torch.randn(5, spec.action_len)
     aug_obs, aug_act = fn(env, obs, act)
-    assert aug_obs["actor"].shape == (10, spec.obs_len + extra)
+    assert aug_obs["actor"].shape == (10, spec.obs_len)
     assert torch.equal(aug_obs["actor"][:5], obs["actor"])
     again, again_act = fn(env, TensorDict({"actor": aug_obs["actor"][5:], "critic": obs["critic"]}, batch_size=[5]),
                           aug_act[5:])
