@@ -13,10 +13,14 @@ was learned the hard way, and this guide points to them rather than repeating th
 
 ## 1. What a skill is
 
-A skill is **one policy**: one network, trained here, exported to one ONNX file, and published with a
-small `manifest.json`. On the robot, the runtime runs one skill at a time and swaps between them
-(walk, stand, crouch, kick...). The swapping is the runtime's job; a policy never knows other skills
-exist.
+In this guide, a skill is **one policy**: one network, trained here, exported to one ONNX file, and
+published with a small `manifest.json`. The robot's runtime swaps between policies (walk, stand,
+crouch, kick...); a policy never knows the others exist.
+
+Several skills can also be combined into one network afterwards, as SoCCat v1.5's all-in-one policy does
+(`scripts/soccat_combine_skills.py`: walk, sit and get up, distilled from separately trained policies).
+The runtime then picks the movement with a command flag instead of a swap. You still train each skill on
+its own first, as described here, and the observation contract is the same for both.
 
 What a skill must respect:
 
