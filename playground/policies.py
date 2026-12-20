@@ -31,6 +31,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from mjlab_microduck.robot.specs import SOCCAT_LEGACY_OBS_LENS, get_spec  # noqa: E402
 
 SPEC = get_spec("soccat")   # the observation layout is the same for every SoCCat model
+ARM_INPUTS = 4
 REF_GAIT = ROOT / "src/mjlab_microduck/robot/soccat/ref_gait.npz"
 DEFAULT_LIMITS = {"vx": (-0.2, 0.3), "vy": (-0.15, 0.15), "wz": (-1.0, 1.0)}
 
@@ -56,7 +57,10 @@ class OnnxVelocityPolicy:
         self.sess = ort.InferenceSession(str(self.path), providers=["CPUExecutionProvider"])
         self.in_name = self.sess.get_inputs()[0].name
         self.obs_dim = int(self.sess.get_inputs()[0].shape[-1])
-        if self.obs_dim not in (SPEC.obs_len, *SOCCAT_LEGACY_OBS_LENS):
+        # --arm-inputs (scripts/soccat_combine_skills.py): 4 more at the end, where the arms are being sent from outside
+        self.arm_inputs = self.obs_dim == SPEC.obs_len + ARM_INPUTS
+        self.arm_goal = np.zeros(ARM_INPUTS, np.float32)     # shoulder pitch, roll, left then right, minus the rest pose
+        if self.obs_dim not in (SPEC.obs_len, SPEC.obs_len + ARM_INPUTS, *SOCCAT_LEGACY_OBS_LENS):
             raise ValueError(f"{self.path}: expected a {SPEC.obs_len}-D SoCCat policy (or an older 67-D / 69-D one), "
                              f"got {self.obs_dim}-D")
         self.clock_period = None
@@ -80,11 +84,14 @@ class OnnxVelocityPolicy:
         parts = [s.gyro, s.gravity, s.joint_pos, s.joint_vel, self.last_action,
                  np.asarray(cmd, dtype=np.float32)]
         n_clock = 2 if self.clock_period else 0
-        parts.append(np.zeros(self.obs_dim - sum(map(len, parts)) - n_clock, dtype=np.float32))   # head, sit flag, body
+        base = self.obs_dim - (ARM_INPUTS if self.arm_inputs else 0)
+        parts.append(np.zeros(base - sum(map(len, parts)) - n_clock, dtype=np.float32))   # head, sit flag, body
         if self.clock_period:
             a = 2 * np.pi * self.phase
             parts.append(np.array([np.sin(a), np.cos(a)], dtype=np.float32))
             self.phase = (self.phase + s.dt / self.clock_period) % 1.0
+        if self.arm_inputs:
+            parts.append(self.arm_goal)
         obs = np.concatenate(parts).astype(np.float32)[None]
         if self.sit_obs is not None:
             obs[0, self.sit_obs] = float(sit)

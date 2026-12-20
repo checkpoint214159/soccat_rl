@@ -80,6 +80,7 @@ PROP_FRICTION = 0.35   # cardboard / plastic on a smooth floor (priority 1, so t
 MIN_SPEED, MIN_TURN = 0.11, 0.3
 ROLLING = 0.015   # rolling resistance of the balls (assumed: light ball on a hard floor); without it they never stop
 GREET_LOOK_S, GREET_AWAY_S, GREET_EVERY_S = 2.5, 2.0, 20.0   # look this long -> wave; look away this long to get another
+ARM_JOINTS = ("left_shoulder_pitch", "left_shoulder_roll", "right_shoulder_pitch", "right_shoulder_roll")
 HEAD_RIGHT_MAX, HEAD_START_S = -0.30, 0.6   # head yaw limit while walking (rad); s of head straight to get going
 FALLS_MAX, FALLS_WINDOW_S = 5, 60.0   # "don't stop" gives up after this many falls in a row
 STOP_RE = re.compile(r"^\W*(?:(?:ok|okay|hey|please|now|no|robot|cat)\W+)*(?:stop|halt|freeze|whoa|enough|that'?s enough)\b", re.I)
@@ -1376,6 +1377,11 @@ class SimCore:
             # the walker does not start with its head more than 10 deg to the right, and stops beyond about 20
             wanted["neck_yaw"] = max(wanted["neck_yaw"], HEAD_RIGHT_MAX) if now - self._go_t > HEAD_START_S else 0.0
         active = bool(wanted)
+        joints = self.spec.joint_names
+        arm_goal = np.array([wanted[n] - self.default_policy[joints.index(n)] if n in wanted else 0.0 for n in ARM_JOINTS], np.float32)
+        for p in {id(x): x for x in (self.policy, self._driving)}.values():
+            if getattr(p, "arm_inputs", False):
+                p.arm_goal = arm_goal
         if not active and self.upper_now is None:
             return target
         goal = target[idx].copy()
