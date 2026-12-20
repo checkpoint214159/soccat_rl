@@ -58,6 +58,15 @@ python3 playground/llm/agent.py --listen
 
 Then type in the viewer's "Talk to the robot" box.
 
+**GPU.** If an official Vulkan build of llama.cpp is unpacked in `$SOCCAT_LLM_DIR/vulkan-test/<version>/`, the agent uses it
+(`--cpu` turns that off). On an Intel Arc 140V laptop: 0.17 s per command instead of 0.36 s on 4 CPU cores, also with the
+simulator running, same answers scored. The robot's board (RK3566) has a different, weaker GPU: not tested.
+
+**Prompt, 2026-12-20.** 14 more examples, rules for side steps / questions / things it cannot do, whether it is sitting, and a
+grammar that only offers what the scene has ("go forward" used to become "go person"). 36 unseen commands
+(`commands_heldout2.jsonl`, first try): 23 correct before, 32 after. Cost: the fixed prompt grew from ~610 to ~1250 tokens; it
+is read once at start-up and then cached.
+
 ## Results so far (2026-12-12)
 
 Q4_0 GGUF, grammar-constrained, 4 threads. Some test-set expectations were relaxed after seeing

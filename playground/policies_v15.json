@@ -1,6 +1,63 @@
 {
-  "default": "v15-all-in-one",
+  "default": "v15-unasked",
   "policies": [
+    {
+      "name": "v15-unasked",
+      "onnx": "../../policies/soccat-v15/main.onnx",
+      "description": "SoCCat v1.5 main model: walks, sits (crouch), pushes crates and gets up without being told, trained on rewards on top of its teachers. Walks backwards at about half the asked speed and often turns while doing so; shoves while walking still knock it over. Stairs and kicks are separate models.",
+      "limits": {
+        "vx": [
+          -0.15,
+          0.25
+        ],
+        "vy": [
+          -0.1,
+          0.1
+        ],
+        "wz": [
+          -0.85,
+          0.85
+        ]
+      }
+    },
+    {
+      "name": "v15-stairs",
+      "onnx": "../../policies/soccat-v15/stairs.onnx",
+      "description": "SoCCat v1.5 stairs walker, swapped in by the climb action: climbs 8 mm steps, sometimes 10 mm, not 12 mm. Walking only: no sitting or getting up, and it hardly walks backwards.",
+      "limits": {
+        "vx": [
+          -0.15,
+          0.25
+        ],
+        "vy": [
+          -0.1,
+          0.1
+        ],
+        "wz": [
+          -0.85,
+          0.85
+        ]
+      }
+    },
+    {
+      "name": "v15-kick",
+      "onnx": "../../policies/soccat-v15/kick.onnx",
+      "description": "SoCCat v1.5 right-foot ball kick (seed 1, iteration 2000), used by the kick action: about 1.1 m/s, the ball rolls about 6 m. Needs the default pose held first; briefly loads a motor with 0.64 N m. Simulation only. Not a walker.",
+      "limits": {
+        "vx": [
+          0.0,
+          0.0
+        ],
+        "vy": [
+          0.0,
+          0.0
+        ],
+        "wz": [
+          0.0,
+          0.0
+        ]
+      }
+    },
     {
       "name": "v15-all-in-one",
       "onnx": "../../policies/soccat-v15/all-in-one.onnx",

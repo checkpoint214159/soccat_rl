@@ -13,6 +13,8 @@ STAND (STAND has straight knees, which IK cannot move from). Step size is clampe
 
 Usage: uv run scripts/soccat_ref_gait.py [out.npz] [--dy-max M]   (default: ref_gait.npz next to the MJCF)
   v1 (ref_gait.npz): defaults. v2 (ref_gait_v2.npz): --dy-max 0.018 (side steps up to ~0.15 m/s).
+  v3 (ref_gait_v3.npz, stairs): --dy-max 0.018 --lift 0.014 --crouch 0.003. Standing taller is what lets the foot go
+  higher; at 16 mm the IK misses by over 1 mm and the joints need 14 rad/s.
 """
 
 import sys
@@ -22,6 +24,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
+import mjlab_microduck.robot.soccat_constants  # noqa: F401  (first: circular import otherwise)
 from mjlab_microduck.robot.soccat_constants import SOCCAT_XML, get_soccat_spec
 
 T = 0.4          # gait period (s)
@@ -151,8 +154,9 @@ def main(out: Path):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if "--dy-max" in args:
-        i = args.index("--dy-max")
-        DY_MAX = float(args[i + 1])
-        del args[i:i + 2]
+    for flag, name in (("--dy-max", "DY_MAX"), ("--lift", "H"), ("--crouch", "CROUCH")):
+        if flag in args:
+            i = args.index(flag)
+            globals()[name] = float(args[i + 1])
+            del args[i:i + 2]
     main(Path(args[0]) if args else Path(SOCCAT_XML).parent / "ref_gait.npz")

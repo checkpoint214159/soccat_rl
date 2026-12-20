@@ -47,6 +47,11 @@ GETUP_DIR = Path(__file__).resolve().parent / "getup"   # best-<start>.npz from 
 GETUP_KNOT_S, GETUP_SETTLE_S, GETUP_RAMP_S, GETUP_HOLD_S = 0.4, 0.5, 0.5, 1.5   # the search's timing
 GETUP_ATTEMPTS = 3
 GETUP_POLICY, GETUP_POLICY_S, GETUP_POLICY_ATTEMPTS = "v15-getup", 6.0, 5   # trained get-up policy, seconds per try
+KICK_POLICY = "v15-kick"
+STAIRS_POLICY = "v15-stairs"
+# the steps to climb: up, a platform, down the other side (m); the stairs walker manages 8 mm, sometimes 10, not 12
+STEP_N, STEP_H, STEP_RUN, STEP_TOP, STEP_WIDTH = 3, 0.008, 0.25, 0.6, 1.0
+STEPS_HALF = STEP_TOP / 2 + STEP_N * STEP_RUN - STEP_RUN   # centre to the first edge
 FIRM_SOLREF_S, FIRM_SUBSTEPS = 0.006, 2   # as Mjlab-Rise-Flat-SoCCat-V15-Firm (the default 20 ms contacts are foam-like)
 # lay_down(): trunk (roll, pitch), height (m), legs, bend of the tail joints that keeps the cable above the floor
 RUMP_LEGS = (0.0, 0.0, -1.5051, -0.0049, 0.8021, 0.0, 0.0, 1.5051, 0.0049, -0.8021)
@@ -70,6 +75,7 @@ OBJECT_KINDS = {
 PROP_FRICTION = 0.35   # cardboard / plastic on a smooth floor (priority 1, so the floor's 1.0 does not win)
 # The walker stands still on a zero-ish command: measured 0.09 m/s -> 0, 0.12 -> 0.14; behaviours never ask for less.
 MIN_SPEED, MIN_TURN = 0.11, 0.3
+ROLLING = 0.015   # rolling resistance of the balls (assumed: light ball on a hard floor); without it they never stop
 GREET_LOOK_S, GREET_AWAY_S, GREET_EVERY_S = 2.5, 2.0, 20.0   # look this long -> wave; look away this long to get another
 FALLS_MAX, FALLS_WINDOW_S = 5, 60.0   # "don't stop" gives up after this many falls in a row
 STOP_RE = re.compile(r"^\W*(?:(?:ok|okay|hey|please|now|no|robot|cat)\W+)*(?:stop|halt|freeze|whoa|enough|that'?s enough)\b", re.I)
@@ -184,7 +190,7 @@ class Wave(Behavior):
 
     def command(self, sim):
         if float(sim.data.time) - self.t0 > self.SECONDS:
-            self.finish("done", "waved")
+            self.finish("done", "waved" if self.kind == "wave" else "arm raised and lowered")
         return np.zeros(3, np.float32)
 
     def pose(self, now: float) -> dict:
@@ -193,6 +199,22 @@ class Wave(Behavior):
         up = up * up * (3 - 2 * up)
         swing = 0.35 * math.sin(2 * math.pi * 1.3 * (t - self.UP_S)) if self.UP_S < t < self.SECONDS - self.UP_S else 0.0
         return {f"{self.arm}_shoulder_pitch": 2.3 * up, f"{self.arm}_shoulder_roll": 0.45 * up + swing}
+
+
+class RaiseHand(Wave):
+    """Hold one arm up, then lower it; standing or sitting."""
+
+    SECONDS = 4.0
+
+    def __init__(self, arm: str = "right"):
+        super().__init__(arm)
+        self.kind = "raise_hand"
+
+    def pose(self, now: float) -> dict:
+        t = now - (self.t0 if self.t0 is not None else now)
+        up = min(max(min(t, self.SECONDS - t) / self.UP_S, 0.0), 1.0)
+        up = up * up * (3 - 2 * up)
+        return {f"{self.arm}_shoulder_pitch": 2.3 * up, f"{self.arm}_shoulder_roll": 0.2 * up}
 
 
 class Posture(Behavior):
@@ -208,7 +230,7 @@ class Posture(Behavior):
             if self.t_sit is None and (sim.posture == "sit" or now - self.t0 > 0.6):   # come to a halt first
                 sim.set_posture("sit")
                 self.t_sit = now
-            elif self.t_sit is not None and now - self.t_sit > 1.5 and sim.data.xpos[sim.trunk][2] < 0.1:
+            elif self.t_sit is not None and now - self.t_sit > 1.5 and sim.trunk_z() < 0.1:
                 self.finish("done", "sitting (crouched)")
         elif sim.posture == "sit":
             sim.set_posture("standing_up")
@@ -367,6 +389,175 @@ class PushObject(Behavior):
 
 
 
+class Climb(Behavior):
+    """Cross to the platform of the steps, or from the platform down the far side. The stairs walker drives while on
+    them (SimCore._pick_walker), the normal one before and after. The robot is told where the steps are: it does not see them."""
+
+    BEFORE = 0.25      # m from the first edge where it lines up
+
+    def __init__(self, sim):
+        super().__init__("climb", {}, timeout=120.0)
+        self.up = sim.ground() <= 0.0
+        self.params = {"to": "the platform" if self.up else "the floor"}
+        self.phase, self.side, self.walk = "approach" if self.up else "climb", None, None
+        if not self.up:                                    # whichever way down it is facing
+            self.side = 1.0 if math.cos(sim.robot_xy_yaw()[2] - sim.steps[2]) >= 0 else -1.0
+
+    def interrupted(self):
+        self.walk = None
+        self.phase = "approach"
+
+    def command(self, sim):
+        if sim.steps is None:
+            raise RuntimeError("the steps are gone")
+        lx, ly, lyaw = sim.in_steps_frame()
+        if self.side is None:                              # +1: walks along the steps' +x
+            self.side = 1.0 if lx <= 0 else -1.0
+        if self.phase == "approach" and sim.ground() > 0:  # already on them (after a fall)
+            self.phase = "climb"
+        if self.phase == "approach":
+            if self.walk is None:
+                start = STEPS_HALF + self.BEFORE
+                beside = abs(lx) < start - 0.05 and abs(ly) > STEP_WIDTH / 2 - 0.1
+                spots = ([(-self.side * start, ly)] if beside else []) + [(-self.side * start, 0.0)]
+                x, y, yaw = sim.steps
+                c, s = math.cos(yaw), math.sin(yaw)
+                heading = wrap(yaw + (0.0 if self.side > 0 else math.pi))
+                self.walk = [WalkTo("walk_to", {}, lambda q=(x + c * a - s * b, y + s * a + c * b): q,
+                                    heading if i == len(spots) - 1 else None, 0.06) for i, (a, b) in enumerate(spots)]
+            w = self.walk[0]
+            cmd = w.command(sim)
+            if w.status != "running":
+                self.walk.pop(0)
+                if not self.walk:
+                    self.phase, self.walk = "climb", None
+            return cmd
+        along, off = self.side * lx, self.side * ly        # forward and left of the centre line
+        if along > (0.0 if self.up else STEPS_HALF + 0.2):
+            self.finish("done", "on the platform" if self.up else "down the steps")
+            return np.zeros(3, np.float32)
+        e = wrap(lyaw - (0.0 if self.side > 0 else math.pi)) + float(np.clip(2.0 * off, -0.5, 0.5))
+        if abs(e) > 0.8:                                   # face along the steps first
+            return np.array([0, 0, np.clip(-2.0 * e, -0.8, 0.8)], np.float32)
+        return np.array([0.2, 0, np.clip(-2.0 * e, -0.8, 0.8)], np.float32)
+
+
+class KickBall(PushObject):
+    """Walk up behind a ball, put it in front of one foot and kick it with the trained kick (policy `v15-kick`).
+
+    The kick is trained for the right foot and cannot see the ball; the left foot uses its mirror image. Measured in the
+    playground: it needs the ball's centre 6-10 cm ahead and 3-6 cm to the side, and it only starts from the default
+    pose, so that pose is held first."""
+
+    AHEAD, SIDE = 0.09, 0.045            # where the ball should be, robot frame (m)
+    HOLD_S, KICK_S, AFTER_S = 0.4, 1.5, 1.0
+    X_OK, Y_OK = (0.05, 0.105), (0.022, 0.068)
+    BRAKE = 0.125                        # stop walking here: it coasts 2-6 cm
+
+    def __init__(self, sim: "SimCore", oid: str, direction: float, foot: str | None = None):
+        super().__init__(sim, oid, 0.3, direction)
+        self.kind, self.timeout, self.retries = "kick", 60.0, 5
+        self.foot = foot
+        self.params = {"object": oid, "direction_deg": round(math.degrees(direction), 1), "foot": foot or "either"}
+        self.t_phase, self.brake, self.t_line = 0.0, self.BRAKE, None
+
+    def _enter(self, phase: str, now: float):
+        self.phase, self.t_phase = phase, now
+
+    def _ball(self, sim):
+        """Ball centre in the robot frame: ahead, left."""
+        x, y, yaw = sim.robot_xy_yaw()
+        rel = self._obj(sim) - np.array([x, y])
+        c, s = math.cos(yaw), math.sin(yaw)
+        return c * rel[0] + s * rel[1], -s * rel[0] + c * rel[1]
+
+    def _again(self, why: str):
+        self.tries += 1
+        if self.tries > self.retries:
+            self.finish("failed", f"could not kick it: {why}")
+        self.phase, self.waypoint, self.brake, self.t_line = "approach", None, self.BRAKE, None
+        return np.zeros(3, np.float32)
+
+    def command(self, sim):
+        now, still = float(sim.data.time), np.zeros(3, np.float32)
+        if sim.perception_mode == "eye":
+            self._mem(sim)
+        x, y, yaw = sim.robot_xy_yaw()
+        if self.phase in ("approach", "creep"):
+            o, r = self._obj(sim), np.array([x, y])
+            if self.foot is None:            # the foot that needs the smaller side step
+                self.foot = "right" if float((r - o) @ self.n) >= 0 else "left"
+            side = self.SIDE if self.foot == "right" else -self.SIDE    # robot stands this far left of the ball's line
+            ahead, left = self._ball(sim)
+            err = left + side                # > 0: the ball is too far left for this foot
+        if self.phase == "approach":
+            back = 0.20
+            if self.t_line is None:
+                self.t_line = now
+            elif now - self.t_line > 20.0:
+                return self._again("could not line up")
+            if self.waypoint is None and float((r - o) @ self.d) > -0.05:       # on the far side: walk around it
+                self.waypoint = o + self.n * (1 if float((r - o) @ self.n) >= 0 else -1) * 0.20 - self.d * 0.05
+            if self.waypoint is not None:
+                cmd, _ = self._goto(sim, *self.waypoint, self.dir)
+                if cmd is not None:
+                    return cmd
+                self.waypoint = None
+            cmd, _ = self._goto(sim, *(o - self.d * back + self.n * side), self.dir)
+            if cmd is not None:
+                return cmd
+            e = wrap(self.dir - yaw)
+            if abs(e) > 0.12:
+                return np.array([0, 0, np.clip(2.0 * e, -0.8, 0.8)], np.float32)
+            self._enter("creep", now)
+        if self.phase == "creep":            # slowly up to the ball, keeping it in front of the foot
+            if ahead < self.brake:
+                self._enter("hold", now)
+                return still
+            if ahead > 0.35 or abs(err) > 0.10 or now - self.t_phase > 8.0:
+                return self._again("the ball got away")
+            wz = float(np.clip(2.0 * wrap(self.dir - yaw), -0.4, 0.4))
+            return np.array([0.11, float(np.clip(2.0 * err, -0.06, 0.06)), wz], np.float32)
+        if self.phase == "hold" and now - self.t_phase >= self.HOLD_S:
+            ahead, left = self._ball(sim)
+            side = -left if self.foot == "right" else left
+            if self.X_OK[1] < ahead < 0.2 and self.Y_OK[0] <= side <= self.Y_OK[1]:    # stopped short: a step more
+                self.brake = self.X_OK[1] - 0.005
+                self._enter("creep", now)
+                return still
+            if not (self.X_OK[0] <= ahead <= self.X_OK[1] and self.Y_OK[0] <= side <= self.Y_OK[1]):
+                sim.log(f"kick: ball at {ahead * 100:.0f} cm ahead, {side * 100:.0f} cm to the side: lining up again")
+                return self._again("could not line up")
+            self.p0 = self._obj(sim).copy()
+            sim.kick_policy().reset()
+            self._enter("kick", now)
+        elif self.phase == "kick" and now - self.t_phase >= self.KICK_S:
+            sim.policy.reset()
+            self._enter("after", now)
+        elif self.phase == "after" and now - self.t_phase >= self.AFTER_S:
+            if sim.perception_mode == "eye":   # the ball is gone from where the eye last saw it
+                self.finish("done", f"kicked with the {self.foot} foot")
+                return still
+            gone = float(np.linalg.norm(self._obj(sim) - self.p0))
+            if gone < 0.15:
+                return self._again("missed the ball")
+            self.finish("done", f"kicked with the {self.foot} foot; the ball rolled {gone:.1f} m so far")
+        return still
+
+    def act(self, sim, s: Signals) -> np.ndarray | None:
+        """Joint offsets while holding the default pose or kicking; None: the walker drives."""
+        if self.phase == "hold":
+            return np.zeros(16, np.float32)
+        if self.phase != "kick":
+            return None
+        if self.foot == "right":
+            return sim.kick_policy().act(s, np.zeros(3, np.float32))
+        flip = np.array([-1, 1, -1], np.float32)
+        m = Signals(gyro=s.gyro * flip, gravity=s.gravity * -flip, joint_pos=_mirror16(s.joint_pos),
+                    joint_vel=_mirror16(s.joint_vel), dt=s.dt)
+        return _mirror16(sim.kick_policy().act(m, np.zeros(3, np.float32)))
+
+
 def _mirror16(x: np.ndarray) -> np.ndarray:
     """Left/right mirror of 16 joint targets in policy order (legs 0-4 / 5-9 swap with opposite signs,
     neck yaw flips, head pitch stays, arms 12-13 / 14-15 swap with the same signs)."""
@@ -475,7 +666,10 @@ class SimCore:
         self.perception_mode = "truth"
         self.memory = ObjectMemory()
         self.mic = {"mode": "off", "hold_until": 0.0, "status": "voice off (needs agent.py --voice)"}
+        self.steps: tuple | None = None                # (x, y, yaw) of the steps while they are out
+        self.stairs_mode = False                       # drive with the stairs walker all the time
         self.policy = registry.get(policy or registry.default)
+        self._driving = self.policy                    # the network whose last action is the robot's: see _pick_walker
         self.reset_robot(0.0, 0.0, 0.0)
         self.log(f"policy {self.policy.name} loaded")
         self._render_q: queue.Queue = queue.Queue()
@@ -516,6 +710,11 @@ class SimCore:
             pb = wb.add_body(name="pusher", mocap=True, pos=PUSHER_PARK)
             pb.add_geom(name="pusher", type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[PUSHER_RADIUS, 0, 0],
                         rgba=[1.0, 0.35, 0.2, 0.55], contype=15, conaffinity=15, condim=3)
+            sb = wb.add_body(name="steps", mocap=True, pos=PUSHER_PARK)
+            for i in range(1, STEP_N + 1):             # slabs on top of each other, reaching below the floor
+                sb.add_geom(name=f"step{i}", type=mujoco.mjtGeom.mjGEOM_BOX, pos=[0, 0, i * STEP_H - 0.1],
+                            size=[STEPS_HALF - (i - 1) * STEP_RUN, STEP_WIDTH / 2, 0.1],
+                            rgba=[0.55 + 0.1 * i, 0.5 + 0.1 * i, 0.4 + 0.1 * i, 1.0], contype=15, conaffinity=15, condim=3)
             for kind, k in OBJECT_KINDS.items():
                 for (cname, rgb), _ in zip(COLORS, range(k["count"])):
                     oid = f"{kind}_{cname}"
@@ -526,8 +725,8 @@ class SimCore:
                     gt = mujoco.mjtGeom.mjGEOM_BOX if k["type"] == "box" else mujoco.mjtGeom.mjGEOM_SPHERE
                     size = [k["half"]] * 3 if k["type"] == "box" else [k["half"], 0, 0]
                     b.add_geom(name=f"obj_{oid}", type=gt, size=size, rgba=[*rgb, 1.0], mass=k["mass"],
-                               contype=15, conaffinity=15, condim=4 if k["type"] == "sphere" else 3, priority=1,
-                               friction=[PROP_FRICTION, 0.02, 0.002] if k["type"] == "sphere"
+                               contype=15, conaffinity=15, condim=6 if k["type"] == "sphere" else 3, priority=1,
+                               friction=[PROP_FRICTION, 0.02, ROLLING * k["half"]] if k["type"] == "sphere"
                                else [PROP_FRICTION, 0.005, 0.0001])
                     self.slots[oid] = {"id": oid, "kind": kind, "color": cname, "park": np.array(pos)}
 
@@ -546,6 +745,9 @@ class SimCore:
         if self.substeps > 1:
             m.geom_solref[:] = (FIRM_SOLREF_S, 1.0)
             m.geom_solimp[:, :3] = (0.95, 0.99, 0.001)
+        for i in range(1, STEP_N + 1):                  # the steps feel like the floor
+            for k in ("solref", "solimp", "friction", "priority", "condim"):
+                getattr(m, "geom_" + k)[m.geom(f"step{i}").id] = getattr(m, "geom_" + k)[m.geom("floor").id]
         # the parked props 30 m away inflate the extent, which scales the near clip plane: keep the robot's
         m.stat.extent, m.stat.center[:] = base.stat.extent, base.stat.center
         robot_bodies = [i for i in range(1, m.nbody) if m.body_rootid[i] == m.body("trunk_base").id]
@@ -574,6 +776,7 @@ class SimCore:
         self.trunk = m.body("trunk_base").id
         self.gyro_adr = m.sensor_adr[m.sensor("imu_ang_vel").id]
         self.pusher_mocap = m.body_mocapid[m.body("pusher").id]
+        self.steps_mocap = m.body_mocapid[m.body("steps").id]
         for oid, slot in self.slots.items():
             j = m.joint(f"obj_{oid}")
             slot["qadr"], slot["dadr"] = int(j.qposadr[0]), int(j.dofadr[0])
@@ -588,6 +791,47 @@ class SimCore:
     def robot_xy_yaw(self):
         p = self.data.xpos[self.trunk]
         return float(p[0]), float(p[1]), yaw_of(self.data.xmat[self.trunk].reshape(3, 3))
+
+    def in_steps_frame(self):
+        """-> x along the steps, y across, yaw relative to them."""
+        x, y, yaw = self.robot_xy_yaw()
+        sx, sy, syaw = self.steps
+        c, s = math.cos(syaw), math.sin(syaw)
+        return c * (x - sx) + s * (y - sy), -s * (x - sx) + c * (y - sy), wrap(yaw - syaw)
+
+    def ground(self) -> float:
+        """Height of what the robot stands on, under its trunk."""
+        if self.steps is None:
+            return 0.0
+        x, y, _ = self.in_steps_frame()
+        if abs(y) > STEP_WIDTH / 2 or abs(x) > STEPS_HALF:
+            return 0.0
+        return STEP_H * min(STEP_N, 1 + int((STEPS_HALF - abs(x)) / STEP_RUN))
+
+    def trunk_z(self) -> float:
+        return float(self.data.xpos[self.trunk][2]) - self.ground()
+
+    def _pick_walker(self):
+        """The network that drives now: the stairs walker on the steps, else the chosen policy. It takes over mid-stride,
+        so it gets the last action and the gait phase of the one before."""
+        b = self.behavior
+        climbing = self.stairs_mode or (isinstance(b, Climb) and b.phase == "climb")
+        pol = self.policy
+        if climbing and not self.fallen and self.posture == "stand" and self.cmd[0] > -0.03:   # it can't walk backwards
+            pol = self.stairs_policy()
+        if pol is not self._driving:
+            old, self._driving = self._driving, pol
+            pol.last_action = old.last_action.copy()
+            if pol.clock_period and getattr(old, "clock_period", None):
+                pol.phase = old.phase
+        return pol
+
+    def stairs_policy(self):
+        if STAIRS_POLICY not in self.registry.names():
+            raise RuntimeError(f"no stairs policy ({STAIRS_POLICY}) on this machine")
+        if not hasattr(self, "_stairs_pol"):
+            self._stairs_pol = self.registry.get(STAIRS_POLICY)
+        return self._stairs_pol
 
     def policy_limits(self) -> dict:
         return getattr(self.policy, "limits", {"vx": (-0.2, 0.3), "vy": (-0.15, 0.15), "wz": (-1.0, 1.0)})
@@ -608,7 +852,7 @@ class SimCore:
         if now - self._gaze_t >= 0.1 or now < self._gaze_t:
             self._greet_step(now)
         b = self.behavior
-        if self.posture == "sit" and not self.fallen and (b.kind not in ("sit", "stand_up", "wave") if b else self.cmd.any()):
+        if self.posture == "sit" and not self.fallen and (b.kind not in ("sit", "stand_up", "wave", "raise_hand") if b else self.cmd.any()):
             self.set_posture("standing_up")     # asked to go somewhere: stand up first
         waits = self.posture == "standing_up" and b is not None and b.kind != "stand_up"
         if b is not None and not self.fallen and not waits:
@@ -638,6 +882,7 @@ class SimCore:
             if b.status != "running":
                 self._end_behavior()
 
+        walker = self._pick_walker()
         if self.fallen:
             target = self._getup_step(now)
         elif self.posture != "stand":
@@ -653,7 +898,11 @@ class SimCore:
             if self.posture == "standing_up" and now - self.posture_t > 1.0 and self._upright():
                 self.set_posture("stand")
         else:
-            target = self._apply_upper(self.default_policy + self.policy.act(self._signals(), self.cmd), now)
+            b = self.behavior
+            act = b.act(self, self._signals()) if isinstance(b, KickBall) else None
+            if act is None:
+                act = walker.act(self._signals(), self.cmd)
+            target = self._apply_upper(self.default_policy + act, now)
             target = target[self.policy_index_of_actuator]
         self.delay.command = np.array(target, dtype=float)
         if now < self.push_until:          # API / GUI push (leave xfrc alone otherwise: viewers perturb with it)
@@ -668,9 +917,9 @@ class SimCore:
             mujoco.mj_step(self.model, d)
 
         R = d.xmat[self.trunk].reshape(3, 3)
-        down = R[2, 2] < 0.5 or d.xpos[self.trunk][2] < 0.06
+        down = R[2, 2] < 0.5 or self.trunk_z() < 0.06
         # sitting on the rump is stable but the walker cannot leave it: 1 s there counts as down
-        low = d.xpos[self.trunk][2] < 0.075 and "rump" not in self.policy.name
+        low = self.trunk_z() < 0.075 and "rump" not in self.policy.name
         self._low_since = (getattr(self, "_low_since", None) or float(d.time)) if low else None
         down = down or (low and d.time - self._low_since > 1.0)
         if down and not self.fallen:
@@ -704,7 +953,7 @@ class SimCore:
     # -- getting up ----------------------------------------------------------------------------
     def _crouched(self) -> bool:
         R = self.data.xmat[self.trunk].reshape(3, 3)
-        return R[2, 2] > math.cos(math.radians(25)) and self.data.xpos[self.trunk][2] > 0.075   # crouch_sit 93.5 mm
+        return R[2, 2] > math.cos(math.radians(25)) and self.trunk_z() > 0.075   # crouch_sit 93.5 mm
 
     def _sits_itself(self) -> bool:
         """The current walker is a combined walk-and-sit policy: one network, no handover."""
@@ -712,7 +961,11 @@ class SimCore:
 
     def _gets_up_itself(self) -> bool:
         """The current policy also learnt the get-up: no separate get-up policy needed."""
-        return getattr(self.policy, "getup_obs", None) is not None
+        return getattr(self.policy, "getup_obs", None) is not None or self._unasked()
+
+    def _unasked(self) -> bool:
+        """It gets up from the tilt alone: keep running it through a fall."""
+        return getattr(self.policy, "gets_up_unasked", False)
 
     def _crouch_policy(self):
         """The crouch-sit policy (stands up from crouch on a zero command), loaded on first use."""
@@ -726,21 +979,30 @@ class SimCore:
                 self._crouch_pol = None
         return self._crouch_pol
 
+    def kick_policy(self):
+        if KICK_POLICY not in self.registry.names():
+            raise RuntimeError(f"no kick policy ({KICK_POLICY}) on this machine")
+        if not hasattr(self, "_kick_pol"):
+            self._kick_pol = self.registry.get(KICK_POLICY)
+        return self._kick_pol
+
     def _upright(self) -> bool:
         R = self.data.xmat[self.trunk].reshape(3, 3)
-        return R[2, 2] > math.cos(math.radians(25)) and self.data.xpos[self.trunk][2] > 0.9 * self.stand_qpos[2]
+        return R[2, 2] > math.cos(math.radians(25)) and self.trunk_z() > 0.9 * self.stand_qpos[2]
 
     def _getup_step(self, now: float) -> np.ndarray:
         """Joint targets (actuator order) while fallen: hold STAND until settled, then play get-up routines."""
         home = self.default_policy
         g = self.getup
+        if self._unasked() and self.auto_getup and not getattr(self, "_getup_gave_up", False):
+            return self._getup_unasked_step(now)
         if g is None:
             if not self.auto_getup or getattr(self, "_getup_gave_up", False) or now - self.fallen_since < 1.0:
                 return self.default.copy()
             if self.getup_policy is not None or self._gets_up_itself():
                 return self._getup_policy_step(now)
             R = self.data.xmat[self.trunk].reshape(3, 3)
-            pose = GetUpRoutines.classify(R, float(self.data.xpos[self.trunk][2]), float(self.stand_qpos[2]))
+            pose = GetUpRoutines.classify(R, self.trunk_z(), float(self.stand_qpos[2]))
             if pose == "upright":
                 self._recovered("it was not really down")
                 return self.default.copy()
@@ -788,12 +1050,29 @@ class SimCore:
             return self.default.copy()
         return tgt[self.policy_index_of_actuator]
 
+    def _getup_unasked_step(self, now: float) -> np.ndarray:
+        """The walking network itself, never reset, until upright for 0.3 s."""
+        g = self.getup
+        if g is None:
+            R = self.data.xmat[self.trunk].reshape(3, 3)
+            pose = GetUpRoutines.classify(R, self.trunk_z(), float(self.stand_qpos[2]))
+            self.getup = g = {"pose": pose, "t0": now, "phase": "policy", "attempt": 1, "up": None}
+        g["up"] = (g["up"] if g["up"] is not None else now) if self._upright() else None
+        if g["up"] is not None and now - g["up"] > 0.3:
+            self._recovered(f"up from {g['pose'].replace('_', ' ')} in {g['up'] - g['t0']:.1f} s")
+        elif g["up"] is None and now - g["t0"] > GETUP_POLICY_S * GETUP_POLICY_ATTEMPTS:
+            self.getup, self._getup_gave_up = None, True
+            self.log("get-up: failed" + ("; resetting" if self.auto_reset else "; call reset"))
+            return self.default.copy()
+        act = self.policy.act(self._signals(), np.zeros(3, np.float32))
+        return (self.default_policy + act)[self.policy_index_of_actuator]
+
     def _getup_policy_step(self, now: float) -> np.ndarray:
         """Closed-loop get-up with the trained policy until upright for 0.6 s; a try that fails is settled and retried."""
         g = self.getup
         if g is None:
             R = self.data.xmat[self.trunk].reshape(3, 3)
-            pose = GetUpRoutines.classify(R, float(self.data.xpos[self.trunk][2]), float(self.stand_qpos[2]))
+            pose = GetUpRoutines.classify(R, self.trunk_z(), float(self.stand_qpos[2]))
             self._getup_attempt = getattr(self, "_getup_attempt", 0) + 1
             self.getup = g = {"pose": pose, "t0": now, "phase": "policy", "attempt": self._getup_attempt, "up": None}
             (self.policy if self._gets_up_itself() else self.getup_policy).reset()
@@ -911,6 +1190,9 @@ class SimCore:
 
     def wave(self, arm: str = "right") -> dict:
         return self._start(Wave(arm))
+
+    def raise_hand(self, arm: str = "right") -> dict:
+        return self._start(RaiseHand(arm))
 
     # -- somebody is looking ---------------------------------------------------------------------
     def person_looking(self) -> bool:
@@ -1087,6 +1369,81 @@ class SimCore:
             b = PushObject(self, oid, None if distance is None else float(distance), wrap(direction), speed=speed)
         return self._start(b)
 
+    def kick(self, oid=None, direction_deg=None, frame="robot", to=None, foot=None) -> dict:
+        """Kick a ball (the nearest one if oid is None) straight away from the robot, or in a direction / toward `to`."""
+        if foot not in (None, "left", "right"):
+            raise KeyError(f"unknown foot {foot!r}; use left or right")
+        with self.lock:
+            self.kick_policy()
+            rx, ry, yaw = self.robot_xy_yaw()
+            kinds = ({k: v["kind"] for k, v in self.memory.objects.items()} if self.perception_mode == "eye"
+                     else {k: v["kind"] for k, v in self.active.items()})
+            if oid is None:
+                balls = [k for k, v in kinds.items() if v == "ball"]
+                if not balls:
+                    raise KeyError("no ball to kick")
+                oid = min(balls, key=lambda k: math.hypot(*(self.object_xy(k) - np.array([rx, ry]))))
+            o = self.object_xy(oid)
+            if kinds[oid] != "ball":
+                raise KeyError(f"{oid} is not a ball; push it instead")
+            if to is not None:
+                direction = math.atan2(float(to[1]) - o[1], float(to[0]) - o[0])
+            elif direction_deg is not None:
+                direction = math.radians(direction_deg) + (yaw if frame == "robot" else 0.0)
+            else:
+                direction = math.atan2(o[1] - ry, o[0] - rx)
+            return self._start(KickBall(self, oid, wrap(direction), foot))
+
+    def place_steps(self, x=None, y=None, yaw_deg=None, remove=False) -> dict:
+        """Put the steps out (default: ahead of the robot, across its path), move them, or take them away."""
+        with self.lock:
+            if remove:
+                self.steps = None
+                self.data.mocap_pos[self.steps_mocap] = PUSHER_PARK
+                self.log("steps removed")
+                return {"steps": None}
+            if self.ground() > 0:
+                raise RuntimeError("the robot is standing on the steps")
+            rx, ry, ryaw = self.robot_xy_yaw()
+            yaw = ryaw if yaw_deg is None else math.radians(yaw_deg)
+            if x is None or y is None:
+                d = STEPS_HALF + 0.4
+                x, y = rx + d * math.cos(ryaw), ry + d * math.sin(ryaw)
+            old, self.steps = self.steps, (float(x), float(y), wrap(yaw))
+            lx, ly, _ = self.in_steps_frame()
+            if abs(lx) < STEPS_HALF + 0.12 and abs(ly) < STEP_WIDTH / 2 + 0.12:
+                self.steps = old
+                raise RuntimeError("the robot is in the way")
+            self.data.mocap_pos[self.steps_mocap] = [x, y, 0.0]
+            self.data.mocap_quat[self.steps_mocap] = [math.cos(yaw / 2), 0, 0, math.sin(yaw / 2)]
+            mujoco.mj_forward(self.model, self.data)
+            self.log(f"steps at ({x:+.2f}, {y:+.2f})")
+            return {"steps": self.steps_info()}
+
+    def steps_info(self) -> dict | None:
+        if self.steps is None:
+            return None
+        x, y, yaw = self.steps
+        lx, ly, _ = self.in_steps_frame()
+        edge = math.hypot(max(abs(lx) - STEPS_HALF, 0.0), max(abs(ly) - STEP_WIDTH / 2, 0.0))
+        return {"position": [round(x, 3), round(y, 3)], "yaw_deg": round(math.degrees(yaw), 1),
+                "size": f"{STEP_N} steps of {STEP_H * 1000:.0f} mm up to a platform, {STEP_N} down the other side",
+                "relative_to_robot": self._rel((x, y)), "distance_to_edge_m": round(edge, 2), "robot_on_them": self.ground() > 0}
+
+    def climb(self) -> dict:
+        """Walk onto the platform of the steps; from the platform: down the far side."""
+        with self.lock:
+            self.stairs_policy()
+            if self.steps is None:
+                raise KeyError("no steps here (place them first)")
+            return self._start(Climb(self))
+
+    def set_stairs_mode(self, on: bool) -> dict:
+        if on:
+            self.stairs_policy()
+        self.stairs_mode = bool(on)
+        return {"stairs_mode": self.stairs_mode}
+
     def look_around(self, turns=1.0) -> dict:
         """Turn in place `turns` full circles at 0.5 rad/s so the head camera sweeps the room."""
         b = TimedCommand([0.0, 0.0, 0.5], duration=2 * math.pi * turns / 0.5)
@@ -1123,6 +1480,8 @@ class SimCore:
                 yaw = math.radians(yaw_deg)
             q = self.stand_qpos.copy()
             q[0], q[1], q[2] = x, y, q[2] + 0.005
+            d.xpos[self.trunk][:2] = x, y
+            q[2] += self.ground()
             q[3:7] = [math.cos(yaw / 2), 0, 0, math.sin(yaw / 2)]
             d.qpos[:self.nq_robot] = q
             d.qvel[:self.nv_robot] = 0
@@ -1131,6 +1490,7 @@ class SimCore:
             self.bam.reset(d.qpos)
             self.delay.reset(self.default)
             self.policy.reset()
+            self._driving = self.policy
             if self.behavior is not None:
                 self.behavior.finish("cancelled", "robot reset")
                 self._end_behavior()
@@ -1144,7 +1504,7 @@ class SimCore:
     def set_policy(self, name: str) -> dict:
         pol = self.registry.get(name)   # load outside the lock (ONNX session creation)
         with self.lock:
-            self.policy = pol
+            self.policy = self._driving = pol
             self.posture = "stand"
             self.policy.reset()
             self.log(f"switched policy to {name}")
@@ -1335,7 +1695,8 @@ class SimCore:
                 "command": {"vx": round(float(self.cmd[0]), 3), "vy": round(float(self.cmd[1]), 3),
                             "wz": round(float(self.cmd[2]), 3), "source": self.cmd_source},
                 "behaviour": b.info(float(d.time)) if b else None,
-                "policy": self.policy_info(),
+                "policy": self.policy_info(), "driving": getattr(self._driving, "name", None),
+                "stairs_mode": self.stairs_mode, "steps": self.steps_info(),
                 "pusher": {"enabled": self.pusher_enabled,
                            "position": [round(float(v), 3) for v in d.mocap_pos[self.pusher_mocap]]},
                 "objects": self._objects_info(),

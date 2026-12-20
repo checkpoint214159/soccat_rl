@@ -123,25 +123,41 @@ def _healthy(url: str) -> bool:
         return False
 
 
-def ensure_server(url: str, gguf: Path, threads: int = 4) -> None:
-    """Start llama-server on url's port with gguf unless one is already answering."""
+def gpu_server() -> Path | None:
+    """The newest official Vulkan build of llama.cpp unpacked under LLM_DIR/vulkan*/ (about twice as fast on a laptop iGPU)."""
+    found = sorted(LLM_DIR.glob("vulkan*/*/llama-server"), key=lambda p: p.stat().st_mtime)
+    return found[-1] if found else None
+
+
+def ensure_server(url: str, gguf: Path, threads: int = 4, cpu: bool = False) -> None:
+    """Start llama-server on url's port with gguf unless one is already answering: on the GPU if a Vulkan build is there,
+    else (or if that fails) on the CPU."""
     if _healthy(url):
         return
     port = url.rstrip("/").rsplit(":", 1)[-1]
-    if not LLAMA_SERVER.exists() or not gguf.exists():
-        sys.exit(f"no llama-server at {url} and cannot start one ({LLAMA_SERVER}, {gguf})")
-    print(f"starting llama-server with {gguf.name} on port {port} ...", flush=True)
-    proc = subprocess.Popen([str(LLAMA_SERVER), "-m", str(gguf), "-t", str(threads), "-c", "2048",
-                             "--port", port, "--jinja", "-np", "1"],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    atexit.register(proc.terminate)
-    for _ in range(120):
-        if _healthy(url):
-            return
-        if proc.poll() is not None:
-            sys.exit("llama-server exited during start-up")
-        time.sleep(0.5)
-    sys.exit("llama-server did not become healthy in 60 s")
+    if not gguf.exists():
+        sys.exit(f"no llama-server at {url} and no model to start one with ({gguf})")
+    gpu = None if cpu else gpu_server()
+    for exe, extra, where in ((gpu, ["-ngl", "99"], "GPU"), (LLAMA_SERVER, [], "CPU")):
+        if exe is None or not exe.exists():
+            continue
+        print(f"starting llama-server with {gguf.name} on port {port} ({where}) ...", flush=True)
+        env = {**os.environ, "LD_LIBRARY_PATH": str(exe.parent)} if exe == gpu else None
+        # cwd: llama.cpp also loads backends from the working directory
+        proc = subprocess.Popen([str(exe), "-m", str(gguf.resolve()), "-t", str(threads), "-c", "2048",
+                                 "--port", port, "--jinja", "-np", "1", *extra], env=env, cwd=exe.parent,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        atexit.register(proc.terminate)
+        for _ in range(120):
+            if _healthy(url):
+                return
+            if proc.poll() is not None:
+                break
+            time.sleep(0.5)
+        proc.terminate()
+        proc.wait()
+        print(f"  llama-server did not start on the {where}", flush=True)
+    sys.exit(f"could not start llama-server ({LLAMA_SERVER})")
 
 
 def main():
@@ -151,6 +167,7 @@ def main():
     ap.add_argument("--server", default="http://127.0.0.1:8081", help="llama-server URL")
     ap.add_argument("--gguf", type=Path, default=DEFAULT_GGUF, help="model to start llama-server with if none is running")
     ap.add_argument("--threads", type=int, default=4, help="llama-server threads when started here")
+    ap.add_argument("--cpu", action="store_true", help="run the language model on the CPU even if a GPU build is there")
     ap.add_argument("--api", default="http://127.0.0.1:8765", help="playground API")
     ap.add_argument("--listen", action="store_true", help="take utterances from the viewer's text box")
     ap.add_argument("--say", nargs="*", help="run these utterances and exit")
@@ -163,7 +180,7 @@ def main():
     if a.model:
         be = TransformersBackend(a.model, constrained=True, system=system)
     else:
-        ensure_server(a.server, a.gguf, a.threads)
+        ensure_server(a.server, a.gguf, a.threads, a.cpu)
         be = LlamaServerBackend(a.server, system=system)
     ex = PlaygroundExecutor(a.api)
     if a.voice:

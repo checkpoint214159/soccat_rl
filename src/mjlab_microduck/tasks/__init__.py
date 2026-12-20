@@ -426,6 +426,14 @@ register_mjlab_task(
     rl_cfg=_dc_replace(SoccatClockSymRlCfg, experiment_name="soccat_v15_mimic", run_name="soccat_v15_quiet"),
     runner_cls=MicroduckOnPolicyRunner,
 )
+# Stairs and bumps; continue a quiet-arms run (model_5498.pt) with it.
+register_mjlab_task(
+    task_id="Mjlab-Velocity-Stairs-SoCCat-V15",
+    env_cfg=make_soccat_mimic_env_cfg(variant="v15", mass_kg=(0.9416, 1.085), ref="v3", quiet_arms=True, stairs=True),
+    play_env_cfg=make_soccat_mimic_env_cfg(play=True, variant="v15", mass_kg=(0.9416, 1.085), ref="v3", quiet_arms=True, stairs=True),
+    rl_cfg=_dc_replace(SoccatClockSymRlCfg, experiment_name="soccat_v15_stairs", run_name="soccat_v15_stairs"),
+    runner_cls=MicroduckOnPolicyRunner,
+)
 for _g in (942, 1015, 1085):
     register_mjlab_task(
         task_id=f"Mjlab-Velocity-Flat-SoCCat-V15-Mimic-Mass{_g}",
@@ -496,3 +504,16 @@ for _assist, _firm, _strict, _suffix in ((True, False, False, ""), (False, False
                            algorithm=_dc_replace(_MdUpRl.algorithm, entropy_coef=0.002)),
         runner_cls=SoccatRiseRunner,
     )
+
+# SoCCat v1.5 kick (tasks/soccat_kick_env_cfg.py): microduck's BallKick on SoCCat, right foot, gear-load penalty.
+from mjlab_microduck.tasks.soccat_kick_env_cfg import make_soccat_kick_env_cfg
+
+register_mjlab_task(
+    task_id="Mjlab-BallKick-Flat-SoCCat-V15",
+    env_cfg=make_soccat_kick_env_cfg(),
+    play_env_cfg=make_soccat_kick_env_cfg(play=True),
+    rl_cfg=_dc_replace(MicroduckBallKickRlCfg, wandb_project="soccat", experiment_name="soccat_v15_kick",
+                       run_name="soccat_v15_kick", max_iterations=3000,
+                       algorithm=_dc_replace(MicroduckBallKickRlCfg.algorithm, entropy_coef=0.005)),
+    runner_cls=SoccatRiseRunner,
+)

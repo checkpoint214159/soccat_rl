@@ -1,0 +1,16 @@
+{"cmd": "climb the stairs", "objects": [], "steps": {"distance_to_edge_m": 0.5, "robot_on_them": false, "relative_to_robot": {"forward_m": 1.3, "left_m": 0.05}}, "expect": [["climb"]]}
+{"cmd": "go up the steps", "objects": [], "steps": {"distance_to_edge_m": 0.5, "robot_on_them": false, "relative_to_robot": {"forward_m": 1.3, "left_m": 0.05}}, "expect": [["climb"]]}
+{"cmd": "get on the platform", "objects": [["crate_blue", 0.6, 0.5], ["ball_red", 0.5, -0.4]], "steps": {"distance_to_edge_m": 0.5, "robot_on_them": false, "relative_to_robot": {"forward_m": 1.3, "left_m": 0.05}}, "expect": [["climb"]]}
+{"cmd": "come down from there, use the stairs", "objects": [], "steps": {"distance_to_edge_m": 0, "robot_on_them": true, "relative_to_robot": {"forward_m": 1.3, "left_m": 0.05}}, "expect": [["climb"]]}
+{"cmd": "go down the steps", "objects": [], "steps": {"distance_to_edge_m": 0, "robot_on_them": true, "relative_to_robot": {"forward_m": 1.3, "left_m": 0.05}}, "expect": [["climb"]]}
+{"cmd": "climb up and then sit down", "objects": [], "steps": {"distance_to_edge_m": 0.5, "robot_on_them": false, "relative_to_robot": {"forward_m": 1.3, "left_m": 0.05}}, "expect": [["climb", "sit"]]}
+{"cmd": "climb the steps and wave", "objects": [["crate_blue", 0.6, 0.5], ["ball_red", 0.5, -0.4]], "steps": {"distance_to_edge_m": 0.5, "robot_on_them": false, "relative_to_robot": {"forward_m": 1.3, "left_m": 0.05}}, "expect": [["climb", "wave"]]}
+{"cmd": "go up the stairs and don't stop", "objects": [], "steps": {"distance_to_edge_m": 0.5, "robot_on_them": false, "relative_to_robot": {"forward_m": 1.3, "left_m": 0.05}}, "expect": [["climb"]]}
+{"cmd": "take two steps forward", "objects": [], "steps": {"distance_to_edge_m": 0.5, "robot_on_them": false, "relative_to_robot": {"forward_m": 1.3, "left_m": 0.05}}, "expect": [["move *"]]}
+{"cmd": "take a step back", "objects": [], "steps": {"distance_to_edge_m": 0.5, "robot_on_them": false, "relative_to_robot": {"forward_m": 1.3, "left_m": 0.05}}, "expect": [["move *"]]}
+{"cmd": "take a small step to the left", "objects": [], "expect": [["move *"]]}
+{"cmd": "walk forward half a meter", "objects": [], "steps": {"distance_to_edge_m": 0.5, "robot_on_them": false, "relative_to_robot": {"forward_m": 1.3, "left_m": 0.05}}, "expect": [["move 0.5 0"]]}
+{"cmd": "push the blue crate", "objects": [["crate_blue", 0.6, 0.5], ["ball_red", 0.5, -0.4]], "steps": {"distance_to_edge_m": 0.5, "robot_on_them": false, "relative_to_robot": {"forward_m": 1.3, "left_m": 0.05}}, "expect": [["push crate_blue"]]}
+{"cmd": "kick the red ball", "objects": [["crate_blue", 0.6, 0.5], ["ball_red", 0.5, -0.4]], "steps": {"distance_to_edge_m": 0.5, "robot_on_them": false, "relative_to_robot": {"forward_m": 1.3, "left_m": 0.05}}, "expect": [["kick ball_red"]]}
+{"cmd": "sit down", "objects": [], "steps": {"distance_to_edge_m": 0, "robot_on_them": true, "relative_to_robot": {"forward_m": 1.3, "left_m": 0.05}}, "expect": [["sit"]]}
+{"cmd": "wave", "objects": [], "steps": {"distance_to_edge_m": 0.5, "robot_on_them": false, "relative_to_robot": {"forward_m": 1.3, "left_m": 0.05}}, "expect": [["wave"]]}

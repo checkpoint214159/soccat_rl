@@ -1,0 +1,36 @@
+{"cmd": "proceed 60 cm", "objects": [["cube_red", 0.7, -0.1]], "expect": [["move 0.6 0"]]}
+{"cmd": "back away slowly, 20 cm", "objects": [], "expect": [["move -0.2 0"]]}
+{"cmd": "nudge yourself to the right 10 cm", "objects": [], "expect": [["move 0 -0.1"]]}
+{"cmd": "walk straight for a metre and a half", "objects": [["ball_blue", 0.5, 0.5]], "expect": [["move 1.5 0"]]}
+{"cmd": "go left 25 cm", "objects": [["cube_red", 0.7, -0.1]], "expect": [["move 0 0.25"]]}
+{"cmd": "turn 30 degrees left then go ahead 40 cm", "objects": [], "expect": [["turn 30", "move 0.4 0"]]}
+{"cmd": "face the other way", "objects": [], "expect": [["turn 180"], ["turn -180"]]}
+{"cmd": "twirl for me", "objects": [], "expect": [["turn 360"], ["turn -360"]]}
+{"cmd": "what objects are here?", "objects": [["cube_red", 0.7, -0.1], ["crate_yellow", 0.9, 0.3]], "expect": [["say ~(red|cube).*(yellow|crate)|(yellow|crate).*(red|cube)"]]}
+{"cmd": "how many cubes are there", "objects": [["cube_red", 0.7, -0.1], ["ball_blue", 0.5, 0.5], ["crate_yellow", 0.9, 0.3]], "expect": [["say ~\\bone\\b|1|red"]]}
+{"cmd": "can you see the purple ball?", "objects": [["ball_purple", -0.6, 0.1], ["cube_red", 0.7, -0.1]], "expect": [["say ~yes|purple"]]}
+{"cmd": "is anything near you?", "objects": [], "expect": [["say ~no|n't|not"]]}
+{"cmd": "who made you?", "objects": [], "expect": [["say *"]]}
+{"cmd": "well done little cat", "objects": [["ball_blue", 0.5, 0.5]], "expect": [["say *"]]}
+{"cmd": "sing a song", "objects": [], "expect": [["say *"]]}
+{"cmd": "grab the ball", "objects": [["ball_blue", 0.5, 0.5]], "expect": [["say *"], ["go ball_blue"]]}
+{"cmd": "swim across the room", "objects": [], "expect": [["say *"]]}
+{"cmd": "make me a coffee", "objects": [["big_box_orange", 0.4, -0.5]], "expect": [["say *"]]}
+{"cmd": "approach the yellow crate", "objects": [["crate_yellow", 0.9, 0.3], ["cube_red", 0.7, -0.1]], "expect": [["go crate_yellow"]]}
+{"cmd": "give the ball a kick", "objects": [["ball_blue", 0.5, 0.5], ["cube_red", 0.7, -0.1]], "expect": [["kick ball_blue"]]}
+{"cmd": "push the box about 40 cm", "objects": [["big_box_orange", 0.4, -0.5]], "expect": [["push big_box_orange 0.4"]]}
+{"cmd": "keep shoving the crate", "objects": [["crate_yellow", 0.9, 0.3], ["cube_red", 0.7, -0.1]], "expect": [["push crate_yellow"]]}
+{"cmd": "turn to the purple ball", "objects": [["ball_purple", -0.6, 0.1], ["cube_red", 0.7, -0.1]], "expect": [["face ball_purple"]]}
+{"cmd": "go to the cube, then wave", "objects": [["cube_red", 0.7, -0.1], ["ball_blue", 0.5, 0.5]], "expect": [["go cube_red", "wave"]]}
+{"cmd": "walk to me", "objects": [["cube_red", 0.7, -0.1], ["ball_blue", 0.5, 0.5]], "expect": [["come"]], "person": [1.5, -0.4]}
+{"cmd": "look my way", "objects": [["cube_red", 0.7, -0.1]], "expect": [["face person"]], "person": [-0.8, -0.8]}
+{"cmd": "say thanks and sit", "objects": [], "expect": [["say *", "sit"]]}
+{"cmd": "one more time", "objects": [], "expect": [["move 0 0.1"]], "previous": "step left 10 cm -> move left 0.1"}
+{"cmd": "kick it", "objects": [["ball_blue", 0.5, 0.5], ["cube_red", 0.7, -0.1]], "expect": [["kick ball_blue"]], "previous": "go to the ball -> go ball_blue"}
+{"cmd": "same again", "objects": [["crate_yellow", 0.9, 0.3]], "expect": [["push crate_yellow 0.3"]], "previous": "push the crate 30 cm -> push crate_yellow 0.3"}
+{"cmd": "on your feet", "objects": [], "expect": [["stand"]], "posture": "sit"}
+{"cmd": "rest for a while", "objects": [["cube_red", 0.7, -0.1]], "expect": [["sit"]]}
+{"cmd": "climb to the top", "objects": [], "expect": [["climb"]], "steps": {"distance_to_edge_m": 0.6, "robot_on_them": false, "relative_to_robot": {"forward_m": 1.4, "left_m": 0}}}
+{"cmd": "get down from the platform and sit", "objects": [], "expect": [["climb", "sit"]], "steps": {"distance_to_edge_m": 0, "robot_on_them": true, "relative_to_robot": {"forward_m": 1.4, "left_m": 0}}}
+{"cmd": "take a couple of steps back", "objects": [], "expect": [["move *"]], "steps": {"distance_to_edge_m": 0.6, "robot_on_them": false, "relative_to_robot": {"forward_m": 1.4, "left_m": 0}}}
+{"cmd": "up the stairs you go", "objects": [["ball_blue", 0.5, 0.5]], "expect": [["climb"]], "steps": {"distance_to_edge_m": 0.6, "robot_on_them": false, "relative_to_robot": {"forward_m": 1.4, "left_m": 0}}}

@@ -11,6 +11,8 @@ every generated token costs real time.
     go OBJ       walk up to an object and face it
     push OBJ     walk up to an object and keep pushing it until told to stop
     push OBJ M   walk up to an object and push it M metres forward
+    kick BALL    walk up to a ball and kick it away
+    climb        walk up the steps onto the platform; on the platform: down the other side
     face OBJ     turn to face an object (OBJ may also be "person")
     come         walk to the person
     sit          sit down (a low crouch) and stay down
@@ -28,23 +30,25 @@ import re
 import urllib.request
 from dataclasses import dataclass, field
 
-VERBS = {"move": 2, "turn": 1, "go": 1, "push": 2, "face": 1, "come": 0, "say": -1, "stop": 0, "sit": 0, "stand": 0, "wave": 0,
+VERBS = {"move": 2, "turn": 1, "go": 1, "push": 2, "kick": 1, "face": 1, "come": 0, "say": -1, "stop": 0, "sit": 0, "stand": 0, "wave": 0, "climb": 0,
          "scan": 0, "home": 0}   # scan, home: only free play uses them
 MAX_MOVE_M, MAX_PUSH_M, MAX_TURN_DEG = 2.0, 3.0, 720.0
 
 # GBNF for llama.cpp (constrains the output to valid lines; object names are checked after parsing)
 GRAMMAR = r'''
 root   ::= line ("\n" line){0,7} "\n"?
-line   ::= move | turn | go | push | face | come | sit | stand | wave | say | stop
+line   ::= move | turn | go | push | kick | face | come | sit | stand | wave | climb | say | stop
 move   ::= "move " ("forward" | "back" | "left" | "right") " " num
 turn   ::= "turn " ("left" | "right") " " num
 go     ::= "go " name
 push   ::= "push " name (" " num)?
+kick   ::= "kick " name
 face   ::= "face " name
 come   ::= "come"
 sit    ::= "sit"
 stand  ::= "stand"
 wave   ::= "wave"
+climb  ::= "climb"
 say    ::= "say " [^\n]{1,80}
 stop   ::= "stop"
 num    ::= [0-9]{1,3} ("." [0-9]{1,2})?
@@ -109,10 +113,12 @@ def parse(text: str, object_ids: list[str]) -> list[Step]:
             continue
         toks = rest.split()
         n = VERBS[verb]
-        if verb in ("go", "face"):
+        if verb in ("go", "face", "kick"):
             if not toks:
                 raise ParseError(f"{verb} needs an object: {raw!r}")
             obj = resolve_object("_".join(toks), object_ids)
+            if verb == "kick" and obj == "person":
+                raise ParseError("will not kick a person")
             steps.append(Step("come") if (verb == "go" and obj == "person") else Step(verb, [obj]))
             continue
         if verb == "push":
@@ -149,6 +155,7 @@ def parse(text: str, object_ids: list[str]) -> list[Step]:
 
 
 PUSH_RE = re.compile(r"\b(push\w*|shov\w*|kick\w*|nudg\w*)\b", re.I)
+KICK_RE = re.compile(r"\b(kick\w*|shoot|boot)\b", re.I)
 KEEP_RE = re.compile(r"\b(keep|continue|carry on|until|don'?t stop|non-?stop|forever)\b", re.I)
 
 
@@ -162,9 +169,27 @@ def check_plan(utterance: str, steps: list[Step]) -> list[Step]:
     distance when asked to keep pushing."""
     if DONT_STOP_RE.search(utterance) and len(steps) > 1 and steps[-1].verb == "stop":
         steps = steps[:-1]                                   # "don't stop" misread as "stop"
+    kicking = KICK_RE.search(utterance) and not STOP_PUSH_RE.search(utterance)
+    steps = [s for i, s in enumerate(steps) if s.verb != "climb" or [t.verb for t in steps[max(i - 2, 0):i]] != ["climb"] * 2]
+    if any(s.verb == "climb" for s in steps) and PACES_RE.search(utterance) and not CLIMB_RE.search(utterance):
+        steps = [s for s in steps if s.verb != "climb"] or [Step("say", ["I did not get that."])]
+    if GO_CLIMB_RE.search(utterance) and not re.search(r"\b(don'?t|do not|never) (go|get|walk|climb|come)", utterance, re.I) \
+            and not any(s.verb == "climb" for s in steps):   # "go down the steps" misread as a walk
+        i = next((i for i, s in enumerate(steps) if s.verb in ("go", "come", "move")), None)
+        if i is not None:
+            steps = [*steps[:i], Step("climb"), *steps[i + 1:]]
+    out = []
+    for s in steps:                                          # kicks are for balls, everything else is pushed
+        ball = bool(s.args) and str(s.args[0]).startswith("ball")
+        if s.verb == "kick" and not (ball and kicking):
+            s = Step("push", s.args[:1] + ([0.3] if kicking else []))
+        elif s.verb in ("push", "go") and ball and kicking and not any(t.verb == "kick" for t in steps):
+            s = Step("kick", s.args[:1])
+        out.append(s)
+    steps = out
     if not PUSH_RE.search(utterance) or STOP_PUSH_RE.search(utterance):
         return steps
-    if not any(s.verb == "push" for s in steps):
+    if not any(s.verb in ("push", "kick") for s in steps):
         go = [i for i, s in enumerate(steps) if s.verb == "go"]
         if len(go) == 1:
             steps = [Step("push", list(s.args)) if i == go[0] else s for i, s in enumerate(steps)]
@@ -173,6 +198,11 @@ def check_plan(utterance: str, steps: list[Step]) -> list[Step]:
     return steps
 
 
+CLIMB_RE = re.compile(r"\b(climb\w*|stair\w*|platform|(up|down|over|onto|off) (the|those|these|that) steps?|the steps)\b", re.I)
+# "take two steps back" is no climbing
+PACES_RE = re.compile(r"\b(\d+|a|an|one|two|three|four|five|six|few|couple( of)?|small|tiny|big|some) steps?\b", re.I)
+GO_CLIMB_RE = re.compile(r"\b(climb|(go|get|walk|come|head|run)\b[^.,]*?\b(up|down|over|onto|on|off)\b[^.,]*?\b"
+                         r"((the|those|these|that) steps?|stairs|staircase|platform))\b", re.I)
 STOP_PUSH_RE = re.compile(r"\b(don'?t|do not|stop|without) (push|shov|kick|nudg)", re.I)
 
 
@@ -222,6 +252,13 @@ def scene_summary(state: dict) -> str:
     if cam:
         r = cam["camera_relative_to_robot"]
         lines.append(f"Person: {r['distance_m']:.1f} m {_dir_words(r['forward_m'], r['left_m'])}.")
+    st = state.get("steps")
+    if st:
+        r = st["relative_to_robot"]
+        lines.append("You are on top of the Steps: climb brings you down." if st["robot_on_them"] else
+                     f"Steps: {st['distance_to_edge_m']:.1f} m {_dir_words(r['forward_m'], r['left_m'])}.")
+    if state.get("robot", {}).get("posture") == "sit":
+        lines.append("You are sitting.")
     if state.get("robot", {}).get("fallen"):
         lines.append("You have fallen over.")
     return "\n".join(lines)
@@ -287,6 +324,8 @@ class PlaygroundExecutor:
                 else:
                     res = call("POST", "/push_object", {"id": a[0], "distance": a[1] if len(a) > 1 else 0.5,
                                                               "wait": True, "timeout": 240}, timeout=260)
+            elif v == "kick":
+                res = call("POST", "/kick", {"id": a[0], "wait": True, "timeout": 70})
             elif v == "face":
                 st = self.state()
                 if a[0] == "person":
@@ -304,6 +343,8 @@ class PlaygroundExecutor:
                                                       "wait": True, "timeout": 300 if dont_stop else 60})
             elif v in ("sit", "stand"):
                 res = call("POST", "/sit" if v == "sit" else "/stand_up", {"wait": True, "timeout": 20})
+            elif v == "climb":
+                res = call("POST", "/climb", {"wait": True, "timeout": 130}, timeout=140)
             elif v == "wave":
                 res = call("POST", "/wave", {"wait": True, "timeout": 15})
             elif v == "scan":

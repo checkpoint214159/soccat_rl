@@ -111,6 +111,12 @@ def wave(arm: str = "right", wait: bool = True) -> dict:
 
 
 @mcp.tool()
+def raise_hand(arm: str = "right", wait: bool = True) -> dict:
+    """Hold the left or right arm up for about 2 s, then lower it; standing or sitting."""
+    return _call("POST", "/raise_hand", {"arm": arm, "wait": wait, "timeout": 15})
+
+
+@mcp.tool()
 def push_object(object_id: str, distance: float = 0.2, direction_deg: float | None = None, frame: str = "robot",
                 to_x: float | None = None, to_y: float | None = None, until_stopped: bool = False,
                 dont_stop: bool = False, wait: bool = True, timeout: float = 120.0) -> dict:
@@ -124,6 +130,30 @@ def push_object(object_id: str, distance: float = 0.2, direction_deg: float | No
     if to_x is not None and to_y is not None:
         body["to"] = [to_x, to_y]
     return _call("POST", "/push_object", body, timeout=timeout + 10)
+
+
+@mcp.tool()
+def kick(ball_id: str | None = None, direction_deg: float | None = None, frame: str = "robot",
+         to_x: float | None = None, to_y: float | None = None, foot: str | None = None, wait: bool = True) -> dict:
+    """Kick a ball: walk up behind it, line it up with a foot and kick (about 1 m/s, it rolls several metres).
+    Without ball_id: the nearest ball. Direction as in push_object. foot: left, right, or the handier one."""
+    body = {"id": ball_id, "direction_deg": direction_deg, "frame": frame, "foot": foot, "wait": wait, "timeout": 70}
+    if to_x is not None and to_y is not None:
+        body["to"] = [to_x, to_y]
+    return _call("POST", "/kick", body, timeout=80)
+
+
+@mcp.tool()
+def place_steps(x: float | None = None, y: float | None = None, yaw_deg: float | None = None, remove: bool = False) -> dict:
+    """Put out the steps to climb (three of 8 mm, a platform, three down), centre at world x, y; default: 0.4 m ahead of
+    the robot. remove=True takes them away."""
+    return _call("POST", "/steps", {"x": x, "y": y, "yaw_deg": yaw_deg, "remove": remove})
+
+
+@mcp.tool()
+def climb(dont_stop: bool = False, wait: bool = True) -> dict:
+    """Climb the steps onto the platform; called on the platform: down the far side. Swaps in the stairs walker."""
+    return _call("POST", "/climb", {"dont_stop": dont_stop, "wait": wait, "timeout": 130}, timeout=140)
 
 
 @mcp.tool()

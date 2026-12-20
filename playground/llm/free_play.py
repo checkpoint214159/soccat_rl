@@ -39,7 +39,9 @@ def options(state: dict, recent: list[str], home=(0.0, 0.0)) -> dict[str, Step]:
             p = o.get("position", (x, y))
             if o["relative_to_robot"]["distance_m"] < REACH_M and math.hypot(p[0] - home[0], p[1] - home[1]) < HOME_M + 0.3:
                 out[f"walk up to {o['id']}"] = Step("go", [o["id"]])
-                if not o["id"].startswith("small_cube") and not o["id"].startswith("big_box"):   # those slip or jam
+                if o["id"].startswith("ball"):
+                    out[f"kick {o['id']}"] = Step("kick", [o["id"]])
+                elif not o["id"].startswith("small_cube") and not o["id"].startswith("big_box"):   # those slip or jam
                     out[f"push {o['id']}"] = Step("push", [o["id"], 0.3])
         if state.get("camera"):
             out["turn to the person"] = Step("face", ["person"])

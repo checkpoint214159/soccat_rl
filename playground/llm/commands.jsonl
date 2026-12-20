@@ -33,4 +33,4 @@
 {"cmd": "dance a little", "objects": [], "expect": [["turn *", "turn *"], ["turn *", "turn *", "turn *"], ["turn *", "turn *", "turn *", "turn *"], ["move *", "move *"]]}
 {"cmd": "walk a square of 30 cm", "objects": [], "expect": [["move 0.3 0", "turn 90", "move 0.3 0", "turn 90", "move 0.3 0", "turn 90", "move 0.3 0"], ["move 0.3 0", "turn -90", "move 0.3 0", "turn -90", "move 0.3 0", "turn -90", "move 0.3 0"]]}
 {"cmd": "go to the orange ball", "objects": [["ball_orange", 0.5, 0.5], ["cube_orange", 0.6, -0.5]], "expect": [["go ball_orange"]]}
-{"cmd": "kick the ball", "objects": [["ball_red", 0.4, 0.0]], "expect": [["push ball_red *"]]}
+{"cmd": "kick the ball", "objects": [["ball_red", 0.4, 0.0]], "expect": [["kick ball_red"]]}

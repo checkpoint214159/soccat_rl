@@ -21,10 +21,12 @@ import torch
 import torch.nn.functional as F
 
 from mjlab.managers.curriculum_manager import CurriculumTermCfg
+from mjlab.managers.metrics_manager import MetricsTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 
 from mjlab_microduck.robot.soccat_constants import SOCCAT_XML
+from mjlab_microduck.tasks.microduck_velocity_env_cfg import _soften_terrain_contacts
 from mjlab_microduck.tasks.soccat_velocity_env_cfg import make_soccat_velocity_env_cfg
 
 REF_GAIT_PATH = Path(SOCCAT_XML).parent / "ref_gait.npz"
@@ -80,7 +82,8 @@ class _RefGait:
 
 
 REF = _RefGait()  # v1
-REFS = {"v1": REF, "v2": _RefGait(REF_GAIT_PATH.with_name("ref_gait_v2.npz"))}  # v2: side steps to ~0.15 m/s
+REFS = {"v1": REF, "v2": _RefGait(REF_GAIT_PATH.with_name("ref_gait_v2.npz")),  # v2: side steps to ~0.15 m/s
+        "v3": _RefGait(REF_GAIT_PATH.with_name("ref_gait_v3.npz"))}  # v3: v2 lifting the feet 14 mm, for stairs
 assert all(r.period == REF.period and r.joints == REF.joints for r in REFS.values())
 
 
@@ -146,10 +149,10 @@ QUIET_FROM = 3000                       # fine-tuned from a 3000-iteration walke
 
 def make_soccat_mimic_env_cfg(play: bool = False, variant: str = "base",
                               mass_kg: tuple[float, float] | None = None, ref: str = "v1",
-                              quiet_arms: bool = False):
+                              quiet_arms: bool = False, stairs: bool = False):
     """mass_kg: whole-body mass drawn per env at each reset from U(lo, hi) (equal = fixed weight),
     replacing the trunk-only mass DR. None = the model's own mass with the stock DR."""
-    cfg = make_soccat_velocity_env_cfg(play=play, variant=variant)
+    cfg = make_soccat_velocity_env_cfg(play=play, variant=variant, rough=stairs)
     if mass_kg is not None:
         from mjlab_microduck.tasks.soccat_velocity_env_cfg import SOCCAT_V14_MASS_KG, scale_robot_mass
         from mjlab_microduck.robot.soccat_constants import SOCCAT_VARIANT_MASS_KG
@@ -179,4 +182,95 @@ def make_soccat_mimic_env_cfg(play: bool = False, variant: str = "base",
             cfg.curriculum["quiet_arms"] = CurriculumTermCfg(func=ramp_weights, params={
                 "terms": {"arm_off_rest": ARM_OFF_REST, "arm_speed": ARM_SPEED},
                 "start": QUIET_FROM * 24, "steps": 300 * 24})
+    if stairs:
+        _stairs(cfg, play)
     return cfg
+
+
+STAIR_MAX_M = 0.012   # hardest level: the feet swing 14 mm high at most (v3 gait). It can hold the poses of a 50 mm step, not walk it
+
+
+def gear_overload(env, limit: float = 0.40, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")) -> torch.Tensor:
+    """Motor torque above the gear-wear threshold (N.m), summed over the joints."""
+    t = torch.nan_to_num(env.scene[asset_cfg.name].data.actuator_force, nan=0.0).abs()
+    return (t - limit).clamp(min=0.0).sum(dim=1)
+
+
+def command_progress(env, command_name: str = "twist", asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")) -> torch.Tensor:
+    """Books, per episode: metres asked for, metres made along the asked direction (no credit for going faster), and the
+    farthest the robot got from its start. stair_levels reads them. Returns this step's made speed (m/s) for the log."""
+    d = env.scene[asset_cfg.name].data
+    if not hasattr(env, "_progress"):
+        env._progress = {k: torch.zeros(env.num_envs, device=env.device) for k in ("asked", "made", "far")}
+    p, new = env._progress, env.episode_length_buf <= 1
+    for v in p.values():
+        v[new] = 0.0
+    cmd = env.command_manager.get_command(command_name)[:, :2]
+    speed = cmd.norm(dim=1)
+    along = (torch.nan_to_num(d.root_link_lin_vel_b[:, :2]) * cmd).sum(dim=1) / speed.clamp(min=1e-6)
+    along = torch.where(speed > STAND_LIN, torch.minimum(along, speed), torch.zeros_like(speed))
+    p["asked"] += torch.where(speed > STAND_LIN, speed, torch.zeros_like(speed)) * env.step_dt
+    p["made"] += along * env.step_dt
+    far = (d.root_link_pos_w[:, :2] - env.scene.env_origins[:, :2]).norm(dim=1)
+    p["far"] = torch.maximum(p["far"], torch.nan_to_num(far))
+    return along
+
+
+def stair_levels(env, env_ids):
+    """A random step height at every reset. Levels that follow success left the robots on 2-3 mm steps: 8 mm steps slow them
+    down, which the rule read as failure, so they hardly met one. Logs the mean level, and for stairs up the share of the
+    asked distance made on the low, middle and high third of the levels (running means)."""
+    terrain = env.scene.terrain
+    names, rows = list(terrain.cfg.terrain_generator.sub_terrains), terrain.terrain_origins.shape[0]
+    if not hasattr(env, "_stairs_made"):
+        env._stairs_made = [torch.tensor(0.0, device=env.device) for _ in range(3)]
+    if hasattr(env, "_progress") and env.common_step_counter > 0:
+        p = {k: v[env_ids] for k, v in env._progress.items()}
+        up = (terrain.terrain_types[env_ids] == names.index("stairs_up")) if terrain.terrain_origins.shape[1] == len(names) else None
+        third = terrain.terrain_levels[env_ids] * 3 // rows
+        for k in range(3):
+            m = (p["asked"] > 0.5) & (third == k) & (up if up is not None else True)
+            if m.any():
+                env._stairs_made[k].lerp_(p["made"][m].sum() / p["asked"][m].sum(), min(0.01 * float(m.sum()), 0.5))
+        terrain.terrain_levels[env_ids] = torch.randint_like(terrain.terrain_levels[env_ids], rows)
+        terrain.env_origins[env_ids] = terrain.terrain_origins[terrain.terrain_levels[env_ids], terrain.terrain_types[env_ids]]
+    low, mid, high = (x.clone() for x in env._stairs_made)
+    return {"mean": terrain.terrain_levels.float().mean(), "up_made_low": low, "up_made_mid": mid, "up_made_high": high}
+
+
+def thick_terrain(spec) -> None:
+    """_soften_terrain_contacts, plus 20 cm more terrain downwards under the same surface. The generator makes the floor of
+    a pit as thin as one step (2.5 mm on the easiest level), and feet push through such a floor."""
+    import mujoco
+    _soften_terrain_contacts(spec)
+    for g in spec.body("terrain").geoms:
+        if g.type == mujoco.mjtGeom.mjGEOM_BOX:
+            g.size[2] += 0.1
+            g.pos[2] -= 0.1
+    for h in spec.hfields:
+        h.size[3] = max(h.size[3], 0.2)
+
+
+def _stairs(cfg, play: bool) -> None:
+    """Stairs up (start in a pit) and down (start on top), bumps and flat (no slopes: half the robots
+    fell on a 2 deg heightfield, which looks like its contacts, not the walking); harder as each robot copes. The actor
+    feels the steps only through its joints and IMU. The reference gait (v3) is for flat ground and held loosely."""
+    import mjlab.terrains as tg
+    h = (0.002, STAIR_MAX_M)
+    step = dict(step_height_range=h, step_width=0.20, platform_width=0.6, border_width=0.5)
+    cfg.scene.terrain.terrain_generator = tg.TerrainGeneratorCfg(
+        size=(5.0, 5.0), border_width=10.0, num_rows=5 if play else 10, num_cols=5 if play else 20,
+        curriculum=not play, add_lights=False, sub_terrains={
+            "flat": tg.BoxFlatTerrainCfg(proportion=0.2),
+            "stairs_up": tg.BoxInvertedPyramidStairsTerrainCfg(proportion=0.45, **step),
+            "stairs_down": tg.BoxPyramidStairsTerrainCfg(proportion=0.2, **step),
+            "bumps": tg.BoxRandomGridTerrainCfg(proportion=0.15, grid_width=0.45, grid_height_range=(0.0, 0.012),
+                                                platform_width=1.0)})
+    cfg.scene.spec_fn = thick_terrain
+    cfg.scene.terrain.max_init_terrain_level = None
+    cfg.rewards["mimic_joint_pos"].params["std2"] = 0.5
+    cfg.rewards["mimic_contact"].weight = 0.5
+    cfg.rewards["gear_overload"] = RewardTermCfg(func=gear_overload, weight=-1.0, params={})
+    cfg.metrics["command_progress"] = MetricsTermCfg(func=command_progress)
+    if not play:
+        cfg.curriculum["terrain_levels"] = CurriculumTermCfg(func=stair_levels, params={})

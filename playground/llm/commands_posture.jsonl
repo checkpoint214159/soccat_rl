@@ -10,3 +10,8 @@
 {"cmd": "stand still", "objects": [], "expect": [["stop"]]}
 {"cmd": "crouch down low", "objects": [], "expect": [["sit"]]}
 {"cmd": "go to the red ball and sit next to it", "objects": [["ball_red", 0.5, 0.1]], "expect": [["go ball_red", "sit"]]}
+{"cmd": "kick the red ball", "objects": [["ball_red", 0.5, 0.2], ["cube_blue", 0.7, -0.3]], "expect": [["kick ball_red"]]}
+{"cmd": "can you kick that ball over there", "objects": [["ball_green", 0.9, -0.4]], "expect": [["kick ball_green"]]}
+{"cmd": "push the ball a little", "objects": [["ball_green", 0.6, 0.0]], "expect": [["push ball_green *"]]}
+{"cmd": "kick the blue ball then sit down", "objects": [["ball_blue", 0.6, 0.1]], "expect": [["kick ball_blue", "sit"]]}
+{"cmd": "don't kick the ball, just walk to it", "objects": [["ball_red", 0.6, 0.1]], "expect": [["go ball_red"]]}
