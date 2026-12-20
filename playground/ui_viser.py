@@ -152,6 +152,11 @@ class ViserUI:
             b1, b2 = g.add_button("Put steps in front of the robot"), g.add_button("Remove the steps")
             b1.on_click(lambda _: self._try(lambda: sim.place_steps()))
             b2.on_click(lambda _: self._try(lambda: sim.place_steps(remove=True)))
+            t1, t2 = g.add_button("Put the robot on a table"), g.add_button("Remove the table")
+            t1.on_click(lambda _: self._try(lambda: sim.place_table()))
+            t2.on_click(lambda _: self._try(lambda: sim.place_table(remove=True)))
+            guard = g.add_checkbox("Keep off edges", sim.ledge_guard, hint="stop before walking off an edge; small steps stay allowed")
+            guard.on_update(lambda _: self._try(lambda: sim.set_ledge_guard(guard.value)))
             g.add_button("Climb (again: down the other side)").on_click(lambda _: self._try(sim.climb))
             self.stairs_cb = g.add_checkbox("Stairs walking", initial_value=False,
                                             hint="drive with the stairs walker all the time, e.g. to steer over the steps by hand")
@@ -189,6 +194,7 @@ class ViserUI:
                                            hint="trained get-up policy; up to 5 tries")
             self.getup_cb.on_update(lambda _: setattr(sim, "auto_getup", self.getup_cb.value))
             g.add_button("Kick the nearest ball").on_click(lambda _: self._try(lambda: sim.kick()))
+            g.add_button("Chase the ball").on_click(lambda _: self._try(lambda: sim.chase_ball()))
             g.add_button("Wave").on_click(lambda _: self._try(lambda: sim.wave()))
             g.add_button("Raise a hand").on_click(lambda _: self._try(lambda: sim.raise_hand()))
             self.greet_cb = g.add_checkbox("Wave when someone looks at it", initial_value=sim.greet,

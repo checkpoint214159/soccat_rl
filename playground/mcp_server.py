@@ -144,6 +144,24 @@ def kick(ball_id: str | None = None, direction_deg: float | None = None, frame: 
 
 
 @mcp.tool()
+def chase_ball(kicks: int | None = None, wait: bool = True) -> dict:
+    """Look for a ball, walk to it, kick it and look for it again, until stopped, none is in sight, or `kicks` times."""
+    return _call("POST", "/chase_ball", {"kicks": kicks, "wait": wait, "timeout": 120}, timeout=130)
+
+
+@mcp.tool()
+def look(yaw_deg: float = 0.0, pitch_deg: float = 0.0, seconds: float = 5.0) -> dict:
+    """Point the head: yaw + = left, pitch + = down (it moves -15..10 deg), for some seconds, also while walking."""
+    return _call("POST", "/look", {"yaw_deg": yaw_deg, "pitch_deg": pitch_deg, "seconds": seconds})
+
+
+@mcp.tool()
+def place_table(remove: bool = False) -> dict:
+    """Put the robot on a table (2.6 x 1.4 m) it could fall off, or take the table away. Walks stop before its edge."""
+    return _call("POST", "/table", {"remove": remove})
+
+
+@mcp.tool()
 def place_steps(x: float | None = None, y: float | None = None, yaw_deg: float | None = None, remove: bool = False) -> dict:
     """Put out the steps to climb (three of 8 mm, a platform, three down), centre at world x, y; default: 0.4 m ahead of
     the robot. remove=True takes them away."""

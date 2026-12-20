@@ -79,6 +79,13 @@ here in CPU MuJoCo, so check they still work after copying them in.
   camera (in front, within 2 m, robot near the middle of the screen), or a real camera while `mimic.py` runs.
 - **Kick**: "Kick the nearest ball" button, "kick the red ball" (text or voice), or `POST /kick {"id": "ball_red"}`
   (optional `direction_deg`, `to`, `foot`). It lines the ball up with a foot and runs the trained kick `v15-kick`.
+- **Chase the ball** (button or `POST /chase_ball`): finds a ball, kicks it and looks for it again until stopped, or until
+  none is in sight.
+- **Look** (`POST /look {"yaw_deg": 30, "pitch_deg": 0}`): points the head for some seconds, also while walking.
+- **Edges**: "Put the robot on a table" to try it. Any walk stops before an edge (`ledge.py`), while small steps down (8 mm)
+  are walked over with the stairs walker. It uses only a simulated 8x8 distance sensor in the head, which sees the floor from
+  45 cm ahead, so it remembers the floor it has seen. It does not help against shoves, or an edge close behind a robot that
+  has not looked there.
 - **Steps**: "Put steps in front of the robot", then "Climb", "climb the stairs" (text or voice) or `POST /climb`: onto the
   platform, and from there down the far side. Three 8 mm steps each way. The stairs walker `v15-stairs` drives while on the
   steps, then the main model takes over again (also after a fall). It is told where the steps are; it does not see them.
