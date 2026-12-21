@@ -61,7 +61,8 @@ class ViserUI:
             send = g.add_button("Send")
             self.play_cb = g.add_checkbox("Free play: do your own thing", initial_value=False,
                                           hint="the language model picks what to do next (needs agent.py); Stop ends it")
-            self.play_cb.on_update(lambda _: setattr(sim, "free_play", self.play_cb.value))
+            # (not when it only caught up with the sim)
+            self.play_cb.on_update(lambda _: self.play_cb.value != sim.free_play and sim.set_free_play(self.play_cb.value))
             self.robot_says = g.add_markdown("_(start playground/llm/agent.py --voice)_")
             self.voice_dd = g.add_dropdown("Voice", ("Off", "Always listening", "Hold to talk"), initial_value="Off",
                                            hint="microphone input (agent.py --voice transcribes it with whisper.cpp)")

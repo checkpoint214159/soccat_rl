@@ -350,7 +350,8 @@ class PlaygroundExecutor:
             elif v == "scan":
                 res = call("POST", "/look_around", {"turns": 1.0, "wait": True, "timeout": 40})
             elif v == "home":
-                res = call("POST", "/walk_to", {"x": 0.0, "y": 0.0, "wait": True, "timeout": 60})
+                x, y = self.state().get("play_home", (0.0, 0.0))
+                res = call("POST", "/walk_to", {"x": x, "y": y, "wait": True, "timeout": 60})
             elif v == "say":
                 res = call("POST", "/say", {"text": a[0]})
             elif v == "stop":

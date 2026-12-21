@@ -116,7 +116,10 @@ class GreeterMixin:
     LOST_S, AGAIN_S = 4.0, 60.0
     UP, DOWN = -0.26, 0.17                               # head pitch range (- = up)
 
-    def start(self, seed=0):
+    LOOK_FOR_S = 45.0                                    # with a `limit`: give up when nobody new turns up for this long
+
+    def start(self, seed=0, limit=None):
+        self.limit, self.t_last = limit, None            # how many to greet, None = until stopped
         self.rng = np.random.default_rng(seed)
         self.state, self.t_state, self.who, self.look = "scan", None, None, (0.0, self.UP)
         self.greeted: list[tuple] = []                   # (name or None, place, when)
@@ -167,6 +170,14 @@ class GreeterMixin:
         if now - self.t_see >= 0.2:
             self._see(sim, now)
             self.ahead = sim.distance_ahead()
+        if self.limit is not None and self.who is None:
+            self.t_last = now if self.t_last is None else self.t_last
+            if self.count >= self.limit:
+                self.finish("done", f"greeted {self.count}")
+                return still
+            if now - self.t_last > self.LOOK_FOR_S:
+                self.finish("done" if self.count else "failed", f"greeted {self.count}; nobody new to greet")
+                return still
         t, p = now - self.t_state, self.who
         if self.state == "scan":
             if self.body_to is not None:

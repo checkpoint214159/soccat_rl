@@ -106,7 +106,10 @@ only slows that spin. The heading is the simulator's exact one; a real robot's w
   steps, then the main model takes over again (also after a fall). It is told where the steps are; it does not see them.
   "Stairs walking" drives with the stairs walker all the time, to steer over the steps by hand.
 - **Free play**: tick the box or say "do your own thing". While nobody asks for anything, the language model picks the next
-  action from what is possible right now. Commands go first; "stop" ends it. Needs `agent.py`.
+  action from what is possible right now. Commands go first; "stop" ends it. Needs `agent.py`. About 4 of 5 turns go to people
+  and toys, if it knows of any: greet a person its camera saw, wave at you or copy you for 15 s when you look at it (copying needs
+  `mimic.py`), push a crate or cube, kick a small ball. Other turns it looks around, walks a bit or sits. The switch
+  "Copy the person" ends free play, and the other way round. It stays within 2.5 m of where it was told to play.
 
 ## Seeing through its eyes
 
