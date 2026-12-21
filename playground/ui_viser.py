@@ -100,12 +100,13 @@ class ViserUI:
 
             look.on_click(lambda _: self._try(lambda: sim.look_around(1.0)))
 
-            mimic = g.add_checkbox("Copy the person (arms + head; stands still)", initial_value=False,
+            mimic = self.mimic_cb = g.add_checkbox("Copy the person (arms + head; stands still)", initial_value=False,
                                    hint="needs playground/mimic.py running with a camera (see README)")
 
             @mimic.on_update
             def _(_):
-                sim.set_mimic(mimic.value)
+                if mimic.value != sim.mimic_on:      # else it only caught up with the API
+                    sim.set_mimic(mimic.value)
 
         with g.add_folder("Policy"):
             self.policy_dd = g.add_dropdown("Policy", tuple(sim.registry.names()), initial_value=sim.policy.name)
@@ -362,4 +363,6 @@ class ViserUI:
         ev = "  \n".join(st["recent_events"][-5:])
         if self.play_cb.value != self.sim.free_play:          # switched by voice, the API or Stop
             self.play_cb.value = self.sim.free_play
+        if self.mimic_cb.value != self.sim.mimic_on:
+            self.mimic_cb.value = self.sim.mimic_on
         self.activity.content = ("  \n".join(self.api_log) or "_no API calls yet_") + "\n\n---\n" + ev
