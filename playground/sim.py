@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import collections
 import itertools
+import json
 import math
 import queue
 import re
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -88,6 +90,7 @@ ARM_JOINTS = ("left_shoulder_pitch", "left_shoulder_roll", "right_shoulder_pitch
 # heading hold: told to walk without turning, it steers back to the way it faced (alone the walker curves 2-4 deg/s)
 HOLD_P, HOLD_I, HOLD_MAX = 1.5, 0.5, 0.4   # rad/s per rad, per rad s; rad/s at most
 HOLD_SETTLE_S, HOLD_LET_GO = 0.3, math.radians(60)   # after a turn, wait before taking the heading; turned further by hand: take the new one
+STUCK_S, STUCK_SHARE, UNSTICK_S = 3.0, 0.25, 1.0   # told to turn on the spot, it did less than this share of it for this long
 HEAD_RIGHT_MAX, HEAD_START_S = -0.30, 0.6   # head yaw limit while walking (rad); s of head straight to get going
 FALLS_MAX, FALLS_WINDOW_S = 5, 60.0   # "don't stop" gives up after this many falls in a row
 STOP_RE = re.compile(r"^\W*(?:(?:ok|okay|hey|please|now|no|robot|cat)\W+)*(?:stop|halt|freeze|whoa|enough|that'?s enough)\b", re.I)
@@ -865,6 +868,8 @@ class SimCore:
         self._mirror = mirror_tables(m, list(SPEC.joint_names))
         self._yaw_wanted, self._arm_wanted = 0.0, 0.0     # last step's head yaw; right minus left shoulder pitch
         self.heading_hold = True
+        self._turning: list | None = None      # [since, sign, last yaw, turned] while told to turn on the spot
+        self._unstick_until, self.stuck_count = -1.0, 0
         self._hold: list | None = None         # [since, heading or None, summed error] while told to walk straight
         self._go_t: float | None = None         # since when the robot has been told to move
         self._mimic_until: float | None = None      # sim time: free play copies for a while, then plays on
@@ -941,6 +946,46 @@ class SimCore:
             pol.mirror = self._mirror
             pol.mirrored = self._pick_side(pol.mirrored)
         return pol
+
+    def _mind_stuck(self, now: float):
+        """Told to turn on the spot, the walker sometimes slides sideways instead (seen for a minute at a time; its arms
+        being held out does it in two of three tries). Then: stand a moment, arms down, and go on from its other side."""
+        if now < self._unstick_until <= now + UNSTICK_S:
+            self.cmd[:] = 0
+            self._turning = None
+            return
+        wz, yaw = float(self.cmd[2]), self.robot_xy_yaw()[2]
+        if self.fallen or self.posture != "stand" or self.cmd[:2].any() or abs(wz) < MIN_TURN:
+            self._turning = None
+            return
+        if self._turning is None or self._turning[1] != math.copysign(1, wz) or now < self._turning[0]:
+            self._turning = [now, math.copysign(1, wz), yaw, 0.0]
+        t = self._turning
+        t[3] += wrap(yaw - t[2])
+        t[2] = yaw
+        if now - t[0] < STUCK_S:
+            return
+        if t[3] * t[1] > STUCK_SHARE * abs(wz) * STUCK_S:
+            self._turning = None                                 # fine: start counting again
+            return
+        self.stuck_count += 1
+        self._save_stuck(now)
+        self.upper_goal = {}
+        self.policy.mirrored = not self.policy.mirrored
+        self._unstick_until, self._turning = now + UNSTICK_S, None
+        self.cmd[:] = 0
+
+    def _save_stuck(self, now: float):
+        """Everything needed to find out why, afterwards (the first 20 times)."""
+        if self.stuck_count > 20:
+            self.log("told to turn but sliding instead: standing still, then trying again")
+            return
+        d, m, f = self.data, self.model, Path(tempfile.gettempdir()) / f"soccat-stuck-{time.strftime('%Y%m%d-%H%M%S')}.npz"
+        touching = sorted({" ".join(sorted(m.body(m.geom_bodyid[g]).name for g in (c.geom1, c.geom2))) for c in d.contact[:d.ncon]})
+        np.savez(f, qpos=d.qpos, qvel=d.qvel, force=d.xfrc_applied[self.trunk], cmd=self.cmd, mirrored=self.policy.mirrored,
+                 last_action=self.policy.last_action, phase=self.policy.phase, touching=touching, arms=json.dumps(self.upper_goal),
+                 doing=json.dumps(self.behavior.kind if self.behavior else None), events=[str(e) for e in list(self.events)[-12:]])
+        self.log(f"told to turn but sliding instead: standing still, then trying again (details in {f})")
 
     def _hold_heading(self, now: float) -> np.ndarray:
         """The command the walker gets: the asked one, plus steering back to the held heading when that asks for no turn.
@@ -1209,6 +1254,7 @@ class SimCore:
         if self.mimic_on and self.posture == "stand":
             self.cmd[:] = 0                    # copying a person: feet stay put
         self._mind_edges(now)
+        self._mind_stuck(now)
         walker = self._pick_walker()
         if self.fallen:
             target = self._getup_step(now)
@@ -1869,7 +1915,7 @@ class SimCore:
             self.delay.reset(self.default)
             self.policy.reset()
             self._driving = self.policy
-            self._hold = None
+            self._hold = self._turning = None
             self.play_home = [x, y]
             self.guard.reset()
             self._guard_t, self._blocked, self._step_until, self._step_seen, self._look_t0 = -1.0, None, -1.0, None, -1e9
