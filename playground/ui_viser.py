@@ -161,6 +161,9 @@ class ViserUI:
             t2.on_click(lambda _: self._try(lambda: sim.place_table(remove=True)))
             guard = g.add_checkbox("Keep off edges", sim.ledge_guard, hint="stop before walking off an edge; small steps stay allowed")
             guard.on_update(lambda _: self._try(lambda: sim.set_ledge_guard(guard.value)))
+            hold = g.add_checkbox("Walk straight (hold heading)", sim.heading_hold,
+                                  hint="told to walk without turning, steer back when it drifts; off shows the bare model")
+            hold.on_update(lambda _: setattr(sim, "heading_hold", hold.value))
             g.add_button("Climb (again: down the other side)").on_click(lambda _: self._try(sim.climb))
             self.stairs_cb = g.add_checkbox("Stairs walking", initial_value=False,
                                             hint="drive with the stairs walker all the time, e.g. to steer over the steps by hand")

@@ -78,6 +78,11 @@ and does not walk with its head turned more than 10-20 degrees right. The other 
 its own mirror image (inputs and joint targets swapped left-right, `one_sided` in `policies_v15.json`) for those. Waves
 then slide 1-3 mm with either arm, and it side-steps both ways at about half the asked speed.
 
+**Walk straight (hold heading)**: told to walk without turning, the playground steers it back to the way it faced. The bare
+model curves about 2 deg/s at 0.18 m/s and 4 at 0.25; held, it stayed within about 2 deg, and 2-8 cm to the side after 10 s.
+Walking backwards it sometimes falls into a spinning gait (bare: 3 of 10 starts at 0.10 m/s, 6 of 10 at 0.15). The hold
+only slows that spin. The heading is the simulator's exact one; a real robot's would drift with its gyro.
+
 - **Wave**: button, "wave" (text or voice), or `POST /wave`. A fixed arm motion, not trained; works standing and sitting.
 - **Raise a hand**: button or `POST /raise_hand {"arm": "left"}`. Up for about 2 s, then back down.
 - **Wave when someone looks at it**: it waves after about 2.5 s of being looked at, once per look. "Someone" is the viewer's

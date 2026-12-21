@@ -85,6 +85,9 @@ MIN_SPEED, MIN_TURN = 0.11, 0.3
 ROLLING = 0.015   # rolling resistance of the balls (assumed: light ball on a hard floor); without it they never stop
 GREET_LOOK_S, GREET_AWAY_S, GREET_EVERY_S = 2.5, 2.0, 20.0   # look this long -> wave; look away this long to get another
 ARM_JOINTS = ("left_shoulder_pitch", "left_shoulder_roll", "right_shoulder_pitch", "right_shoulder_roll")
+# heading hold: told to walk without turning, it steers back to the way it faced (alone the walker curves 2-4 deg/s)
+HOLD_P, HOLD_I, HOLD_MAX = 1.5, 0.5, 0.4   # rad/s per rad, per rad s; rad/s at most
+HOLD_SETTLE_S, HOLD_LET_GO = 0.3, math.radians(60)   # after a turn, wait before taking the heading; turned further by hand: take the new one
 HEAD_RIGHT_MAX, HEAD_START_S = -0.30, 0.6   # head yaw limit while walking (rad); s of head straight to get going
 FALLS_MAX, FALLS_WINDOW_S = 5, 60.0   # "don't stop" gives up after this many falls in a row
 STOP_RE = re.compile(r"^\W*(?:(?:ok|okay|hey|please|now|no|robot|cat)\W+)*(?:stop|halt|freeze|whoa|enough|that'?s enough)\b", re.I)
@@ -860,6 +863,8 @@ class SimCore:
         self.upper_expires = 0.0
         self._mirror = mirror_tables(m, list(SPEC.joint_names))
         self._yaw_wanted, self._arm_wanted = 0.0, 0.0     # last step's head yaw; right minus left shoulder pitch
+        self.heading_hold = True
+        self._hold: list | None = None         # [since, heading or None, summed error] while told to walk straight
         self._go_t: float | None = None         # since when the robot has been told to move
         self.mimic_on = False   # playground/mimic.py streams /upper_pose only while this is on
         self.dadr = [int(m.joint(n).dofadr[0]) for n in SPEC.joint_names]
@@ -933,6 +938,30 @@ class SimCore:
             pol.mirror = self._mirror
             pol.mirrored = self._pick_side(pol.mirrored)
         return pol
+
+    def _hold_heading(self, now: float) -> np.ndarray:
+        """The command the walker gets: the asked one, plus steering back to the held heading when that asks for no turn.
+        Only for plain commands: the behaviours that go somewhere steer themselves."""
+        plain = self.behavior is None or self.behavior.kind == "command"
+        if not (self.heading_hold and plain and self.cmd[:2].any() and self.cmd[2] == 0):
+            self._hold = None if plain and not self.cmd.any() else [now, None, 0.0]
+            return self.cmd
+        yaw = self.robot_xy_yaw()[2]
+        if self._hold is None:                                   # from standing: the way it faces now
+            self._hold = [now, yaw, 0.0]
+        since, held, total = self._hold
+        if held is None:                                         # straight after a turn
+            if now - since < HOLD_SETTLE_S:
+                return self.cmd
+            held = yaw
+        e = wrap(held - yaw)
+        if abs(e) > HOLD_LET_GO:
+            held, e, total = yaw, 0.0, 0.0
+        total = float(np.clip(total + e * CONTROL_DT, -0.4, 0.4))
+        self._hold = [since, held, total]
+        lim = self.policy_limits()["wz"]
+        wz = np.clip(HOLD_P * e + HOLD_I * total, max(lim[0], -HOLD_MAX), min(lim[1], HOLD_MAX))
+        return np.array([self.cmd[0], self.cmd[1], wz], np.float32)
 
     def _pick_side(self, mirrored: bool) -> bool:
         """Run the walker as its own mirror image? As trained it freezes when told to step left or to walk with its head
@@ -1180,7 +1209,7 @@ class SimCore:
             b = self.behavior
             act = b.act(self, self._signals()) if isinstance(b, (KickBall, ChaseBall)) else None
             if act is None:
-                act = walker.act(self._signals(), self.cmd)
+                act = walker.act(self._signals(), self._hold_heading(now))
             target = self._apply_upper(self.default_policy + act, now)
             target = target[self.policy_index_of_actuator]
         self.delay.command = np.array(target, dtype=float)
@@ -1815,6 +1844,7 @@ class SimCore:
             self.delay.reset(self.default)
             self.policy.reset()
             self._driving = self.policy
+            self._hold = None
             self.guard.reset()
             self._guard_t, self._blocked, self._step_until, self._step_seen, self._look_t0 = -1.0, None, -1.0, None, -1e9
             if self.behavior is not None:
