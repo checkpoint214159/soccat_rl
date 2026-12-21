@@ -31,6 +31,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from mjlab_microduck.robot.specs import SOCCAT_LEGACY_OBS_LENS, get_spec  # noqa: E402
 
 SPEC = get_spec("soccat")   # the observation layout is the same for every SoCCat model
+ARM_INPUTS = 4
 REF_GAIT = ROOT / "src/mjlab_microduck/robot/soccat/ref_gait.npz"
 DEFAULT_LIMITS = {"vx": (-0.2, 0.3), "vy": (-0.15, 0.15), "wz": (-1.0, 1.0)}
 
@@ -45,6 +46,28 @@ class Signals:
     dt: float                   # control period, s
 
 
+def mirror_tables(model, joints) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """(obs order, obs signs, joint order, joint signs) of a left-right mirror, for the 68 inputs. The same tables as
+    training's symmetry.py (a test compares them), without loading torch."""
+    import mujoco
+    d = mujoco.MjData(model)
+    mujoco.mj_kinematics(model, d)
+    root = d.xmat[model.body_rootid[model.jnt_bodyid[model.joint(joints[0]).id]]].reshape(3, 3)
+    other = [n.replace("left_", "right_") if n.startswith("left_") else n.replace("right_", "left_") for n in joints]
+    axis = {n: root.T @ d.xaxis[model.joint(n).id] for n in joints}
+    jp = [joints.index(o) for o in other]
+    js = [1.0 if -(axis[n] * [1, -1, 1]) @ axis[o] > 0 else -1.0 for n, o in zip(joints, other)]
+    order, sign = list(range(6)), [-1.0, 1.0, -1.0, 1.0, -1.0, 1.0]     # turn rates, gravity
+    for _ in range(3):                                                  # positions, speeds, last action
+        order += [len(order) + j for j in jp]
+        sign += js
+    for block in SPEC.command:
+        assert block.mirror_perm is None
+        order += range(len(order), len(order) + block.size)
+        sign += block.mirror_sign
+    return np.array(order), np.array(sign, np.float32), np.array(jp), np.array(js, np.float32)
+
+
 class OnnxVelocityPolicy:
     """An exported SoCCat velocity policy (obs normalizer baked in): 68-D, or the older 67-D / 69-D (gait clock)."""
 
@@ -56,7 +79,10 @@ class OnnxVelocityPolicy:
         self.sess = ort.InferenceSession(str(self.path), providers=["CPUExecutionProvider"])
         self.in_name = self.sess.get_inputs()[0].name
         self.obs_dim = int(self.sess.get_inputs()[0].shape[-1])
-        if self.obs_dim not in (SPEC.obs_len, *SOCCAT_LEGACY_OBS_LENS):
+        # --arm-inputs (scripts/soccat_combine_skills.py): 4 more at the end, where the arms are being sent from outside
+        self.arm_inputs = self.obs_dim == SPEC.obs_len + ARM_INPUTS
+        self.arm_goal = np.zeros(ARM_INPUTS, np.float32)     # shoulder pitch, roll, left then right, minus the rest pose
+        if self.obs_dim not in (SPEC.obs_len, SPEC.obs_len + ARM_INPUTS, *SOCCAT_LEGACY_OBS_LENS):
             raise ValueError(f"{self.path}: expected a {SPEC.obs_len}-D SoCCat policy (or an older 67-D / 69-D one), "
                              f"got {self.obs_dim}-D")
         self.clock_period = None
@@ -70,9 +96,13 @@ class OnnxVelocityPolicy:
         self.description = description or (
             f"{self.obs_dim}-D ONNX velocity policy" + (" with gait clock" if self.clock_period else ""))
         self.limits = {k: tuple(v) for k, v in (limits or DEFAULT_LIMITS).items()}
+        self.one_sided = False       # better on one side: the playground may run it as its own mirror image
+        self.mirror = None           # mirror_tables(), set by the playground
+        self.mirrored = False
         self.reset()
 
     def reset(self) -> None:
+        self.mirrored = False
         self.last_action = np.zeros(16, dtype=np.float32)
         self.phase = 0.0
 
@@ -80,17 +110,25 @@ class OnnxVelocityPolicy:
         parts = [s.gyro, s.gravity, s.joint_pos, s.joint_vel, self.last_action,
                  np.asarray(cmd, dtype=np.float32)]
         n_clock = 2 if self.clock_period else 0
-        parts.append(np.zeros(self.obs_dim - sum(map(len, parts)) - n_clock, dtype=np.float32))   # head, sit flag, body
+        base = self.obs_dim - (ARM_INPUTS if self.arm_inputs else 0)
+        parts.append(np.zeros(base - sum(map(len, parts)) - n_clock, dtype=np.float32))   # head, sit flag, body
         if self.clock_period:
             a = 2 * np.pi * self.phase
             parts.append(np.array([np.sin(a), np.cos(a)], dtype=np.float32))
             self.phase = (self.phase + s.dt / self.clock_period) % 1.0
+        if self.arm_inputs:
+            parts.append(self.arm_goal)
         obs = np.concatenate(parts).astype(np.float32)[None]
         if self.sit_obs is not None:
             obs[0, self.sit_obs] = float(sit)
         if self.getup_obs is not None:
             obs[0, self.getup_obs] = float(getup)
-        self.last_action = self.sess.run(None, {self.in_name: obs})[0][0].astype(np.float32)
+        flip = self.mirrored and self.mirror is not None
+        if flip:
+            order, sign, joints, joint_sign = self.mirror
+            obs = obs[:, order] * sign
+        act = self.sess.run(None, {self.in_name: obs})[0][0].astype(np.float32)
+        self.last_action = act[joints] * joint_sign if flip else act     # always the robot's own left and right
         return self.last_action
 
     def info(self) -> dict:
@@ -136,6 +174,7 @@ class PolicyRegistry:
                 self._cache[name] = OnnxVelocityPolicy(
                     spec["onnx"], name=name, description=spec.get("description", ""),
                     limits=spec.get("limits"), clock_period=spec.get("clock_period"))
+                self._cache[name].one_sided = bool(spec.get("one_sided")) and self._cache[name].obs_dim == SPEC.obs_len
             else:
                 mod, cls = spec["python"].split(":")
                 obj = getattr(importlib.import_module(mod), cls)(**spec.get("kwargs", {}))
