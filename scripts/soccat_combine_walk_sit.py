@@ -236,11 +236,16 @@ def to_onnx(a, extra=None):
     for t in m.graph.initializer:
         v = sd["obs_normalizer._std"] + 1e-2 if t.name == div else sd[t.name]
         t.CopyFrom(nh.from_array(v.numpy(), t.name))
+    width = int(sd["obs_normalizer._mean"].shape[-1])       # more than OBS: trained with --arm-inputs
+    if width != OBS:
+        for d in (m.graph.input[0].type.tensor_type.shape.dim[-1],):
+            d.dim_value = width
+        del m.graph.value_info[:]                          # shapes inferred anew
     meta = {p.key: p.value for p in m.metadata_props}
     meta.update(run_path=str(a.to_onnx), sit_flag_obs=str(SIT), **(extra or {}))
     onnx.helper.set_model_props(m, meta)
     onnx.save(m, a.out)
-    x = torch.randn(1, OBS)
+    x = torch.randn(1, width)
     got = ort.InferenceSession(a.out).run(None, {m.graph.input[0].name: x.numpy()})[0]
     err = abs(got - Actor(sd)(x).detach().numpy()).max()
     assert err < 1e-4, err
