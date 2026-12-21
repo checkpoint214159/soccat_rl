@@ -23,7 +23,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-from greeter import PEOPLE, GreeterMixin, add_people, set_person
+from greeter import PEOPLE, GreeterMixin, add_people, see_people, set_person
 from ledge import FOV, LOOK_DOWN, RANGE, SENSOR, ZONES, LedgeGuard
 from perception import ObjectMemory, detect
 from policies import PolicyRegistry, Signals, mirror_tables
@@ -635,9 +635,9 @@ class ChaseBall(Behavior):
 class Greeter(GreeterMixin, Behavior):
     """Look for people and greet them, until stopped (greeter.py)."""
 
-    def __init__(self, seed=0):
+    def __init__(self, seed=0, limit=None):
         super().__init__("greeter", {"state": "scan", "person": None, "greeted": 0}, timeout=math.inf)
-        self.start(seed)
+        self.start(seed, limit)
 
 
 def _mirror16(x: np.ndarray) -> np.ndarray:
@@ -867,6 +867,8 @@ class SimCore:
         self.heading_hold = True
         self._hold: list | None = None         # [since, heading or None, summed error] while told to walk straight
         self._go_t: float | None = None         # since when the robot has been told to move
+        self._mimic_until: float | None = None      # sim time: free play copies for a while, then plays on
+        self._person_seen_t, self._people_t, self._see_rng = -1e9, -1e9, np.random.default_rng(seed)     # when its camera last had somebody in view
         self.mimic_on = False   # playground/mimic.py streams /upper_pose only while this is on
         self.dadr = [int(m.joint(n).dofadr[0]) for n in SPEC.joint_names]
         self.trunk = m.body("trunk_base").id
@@ -1073,9 +1075,9 @@ class SimCore:
         return [{"name": n, "position": [round(x, 2), round(y, 2)], "yaw_deg": round(math.degrees(a)), "height_m": h}
                 for n, (x, y, a, h) in self.people.items()]
 
-    def greet_people(self) -> dict:
-        """Look for people and greet them until stopped: enrolled ones by name from 0.5 m, others with a wave."""
-        return self._start(Greeter())
+    def greet_people(self, count: int | None = None) -> dict:
+        """Look for people and greet them until stopped (or `count` of them): enrolled ones by name from 0.5 m, others with a wave."""
+        return self._start(Greeter(limit=count))
 
     def place_table(self, remove=False) -> dict:
         """Put a table under the robot (with it and everything near it on top), or take it away."""
@@ -1115,12 +1117,14 @@ class SimCore:
             self._copy_pol = self.registry.get(COPY_POLICY)
         return self._copy_pol
 
-    def set_mimic(self, on: bool) -> dict:
-        """Copy the person's arms and head (playground/mimic.py streams them). The robot stands still meanwhile."""
+    def set_mimic(self, on: bool, seconds: float | None = None) -> dict:
+        """Copy the person's arms and head (playground/mimic.py streams them). The robot stands still meanwhile.
+        With `seconds` it is one of free play's games: it ends by itself and free play goes on."""
         with self.lock:
             self.mimic_on = bool(on)
+            self._mimic_until = float(self.data.time) + seconds if on and seconds else None
             if self.mimic_on:
-                self.free_play = False
+                self.free_play &= self._mimic_until is not None
                 b = self.behavior
                 if b is not None and b.kind not in STILL_KINDS:
                     b.finish("cancelled", "copying the person: it stands still")
@@ -1146,6 +1150,8 @@ class SimCore:
             return {"free_play": self.free_play, "home": self.play_home}
 
     def _no_walking_while_copying(self, what: str):
+        if self._mimic_until is not None:        # only a game: anything asked for goes first
+            self.set_mimic(False)
         if self.mimic_on:
             raise RuntimeError(f"can't {what} while copying the person: it stands still then; turn copying off first")
 
@@ -1198,6 +1204,8 @@ class SimCore:
             if b.status != "running":
                 self._end_behavior()
 
+        if self._mimic_until is not None and (now > self._mimic_until or now < self._mimic_until - 120):
+            self.set_mimic(False)
         if self.mimic_on and self.posture == "stand":
             self.cmd[:] = 0                    # copying a person: feet stay put
         self._mind_edges(now)
@@ -1552,6 +1560,10 @@ class SimCore:
     def _greet_step(self, now: float):
         """Wave at someone who has been looking for a few seconds; once per look, and not again for a while."""
         looking = self.person_looking()
+        if self.free_play and self.people and not 0 <= now - self._people_t < 0.5:
+            self._people_t = now
+            if see_people(self, self._see_rng):
+                self._person_seen_t = now
         dt, self._gaze_t = now - self._gaze_t, now
         self.looked_s = self.looked_s + dt if looking else 0.0
         self._away_s = 0.0 if looking else self._away_s + dt
@@ -1646,6 +1658,8 @@ class SimCore:
     def stop(self) -> dict:
         self.stops += 1
         self.free_play = False
+        if self._mimic_until is not None:
+            self.set_mimic(False)
         with self.lock:
             if self.behavior is not None:
                 self.behavior.finish("cancelled", "stop")
@@ -2072,6 +2086,8 @@ class SimCore:
                 "objects": self._objects_info(),
                 "perception": self.perception_mode, "free_play": self.free_play, "play_home": self.play_home,
                 "person_looking_s": round(self.looked_s, 1),
+                "copying": self.mimic_on, "webcam": time.time() - self.gaze[1] < 3.0,
+                "person_seen_s_ago": round(float(d.time) - self._person_seen_t, 1) if 0 <= float(d.time) - self._person_seen_t < 1e6 else None,
                 "camera": self.camera_info(),
                 "recent_events": [f"t={t}: {e}" for t, e in list(self.events)[-8:]],
             }
