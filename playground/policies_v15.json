@@ -133,6 +133,25 @@
           0.0
         ]
       }
+    },
+    {
+      "name": "v15-copy",
+      "onnx": "../../policies/soccat-v15/copy.onnx",
+      "description": "SoCCat v1.5 copy model: drives while the robot copies a person's arms and head (it stands still then). Trained with wild arm swings: 0 falls standing where the main model fell 28 times in 4 min. Walks only about 60% as far with its arms moving and does not side-step from standstill, so it is not the walker.",
+      "limits": {
+        "vx": [
+          -0.15,
+          0.25
+        ],
+        "vy": [
+          -0.1,
+          0.1
+        ],
+        "wz": [
+          -0.85,
+          0.85
+        ]
+      }
     }
   ]
 }

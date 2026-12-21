@@ -200,7 +200,8 @@ def set_arms_head(pose: dict, hold: bool = True) -> dict:
 
 @mcp.tool()
 def mimic(on: bool = True) -> dict:
-    """Copy the person's arms and head (needs playground/mimic.py running with a camera)."""
+    """Copy the person's arms and head (needs playground/mimic.py running with a camera). The robot stands still
+    while copying: walking is refused until mimic(on=False)."""
     return _call("POST", "/mimic", {"on": on})
 
 

@@ -51,6 +51,10 @@ GETUP_ATTEMPTS = 3
 GETUP_POLICY, GETUP_POLICY_S, GETUP_POLICY_ATTEMPTS = "v15-getup", 6.0, 5   # trained get-up policy, seconds per try
 KICK_POLICY = "v15-kick"
 STAIRS_POLICY = "v15-stairs"
+# copying a person: the robot stands still, and this model (trained with wild arm swings; 0 falls where the main model
+# fell 28 times in 2 min of standing) drives while it does. Walking is refused until copying is turned off.
+COPY_POLICY = "v15-copy"
+STILL_KINDS = ("wave", "raise_hand", "sit", "stand_up")   # behaviours that keep its feet where they are
 # the steps to climb: up, a platform, down the other side (m); the stairs walker manages 8 mm, sometimes 10, not 12
 STEP_N, STEP_H, STEP_RUN, STEP_TOP, STEP_WIDTH = 3, 0.008, 0.25, 0.6, 1.0
 STEPS_HALF = STEP_TOP / 2 + STEP_N * STEP_RUN - STEP_RUN   # centre to the first edge
@@ -915,6 +919,8 @@ class SimCore:
         pol = self.policy
         if climbing and not self.fallen and self.posture == "stand" and self.cmd[0] > -0.03:   # it can't walk backwards
             pol = self.stairs_policy()
+        elif self.mimic_on and not self.fallen and self.posture == "stand":
+            pol = self.copy_policy() or pol
         if pol is not self._driving:
             old, self._driving = self._driving, pol
             pol.last_action = old.last_action.copy()
@@ -1052,6 +1058,38 @@ class SimCore:
             self._stairs_pol = self.registry.get(STAIRS_POLICY)
         return self._stairs_pol
 
+    def copy_policy(self):
+        """The model that drives while copying a person, or None when this machine doesn't have it."""
+        if COPY_POLICY not in self.registry.names():
+            return None
+        if not hasattr(self, "_copy_pol"):
+            self._copy_pol = self.registry.get(COPY_POLICY)
+        return self._copy_pol
+
+    def set_mimic(self, on: bool) -> dict:
+        """Copy the person's arms and head (playground/mimic.py streams them). The robot stands still meanwhile."""
+        with self.lock:
+            self.mimic_on = bool(on)
+            if self.mimic_on:
+                self.free_play = False
+                b = self.behavior
+                if b is not None and b.kind not in STILL_KINDS:
+                    b.finish("cancelled", "copying the person: it stands still")
+                    self._end_behavior()
+                self.cmd[:] = 0
+                self._drive_on = None
+                self.cmd_source = "copy"
+                self.log("copying the person: standing still" + ("" if self.copy_policy() is not None
+                         else f" (no {COPY_POLICY} model here, so the main model copies)"))
+            else:
+                self.upper_goal = {}
+                self.log("stopped copying the person")
+            return {"on": self.mimic_on, "standing_still": self.mimic_on}
+
+    def _no_walking_while_copying(self, what: str):
+        if self.mimic_on:
+            raise RuntimeError(f"can't {what} while copying the person: it stands still then; turn copying off first")
+
     def policy_limits(self) -> dict:
         return getattr(self.policy, "limits", {"vx": (-0.2, 0.3), "vy": (-0.15, 0.15), "wz": (-1.0, 1.0)})
 
@@ -1101,6 +1139,8 @@ class SimCore:
             if b.status != "running":
                 self._end_behavior()
 
+        if self.mimic_on and self.posture == "stand":
+            self.cmd[:] = 0                    # copying a person: feet stay put
         self._mind_edges(now)
         walker = self._pick_walker()
         if self.fallen:
@@ -1502,6 +1542,8 @@ class SimCore:
         with self.lock:
             if self.fallen:
                 raise RuntimeError("the robot has fallen; call reset first")
+            if b.kind not in STILL_KINDS and not (b.kind == "command" and not any(b.params[k] for k in ("vx", "vy", "wz"))):
+                self._no_walking_while_copying(b.kind.replace("_", " "))
             if self.behavior is not None:
                 self.behavior.finish("cancelled", f"replaced by #{b.id}")
                 self._end_behavior()
@@ -1514,6 +1556,8 @@ class SimCore:
         lim = self.policy_limits()
         cmd = [float(np.clip(vx, *lim["vx"])), float(np.clip(vy, *lim["vy"])), float(np.clip(wz, *lim["wz"]))]
         if duration is None and source == "gui":  # GUI sliders: plain velocity, no behaviour bookkeeping
+            if self.mimic_on:
+                return {"command": [0.0, 0.0, 0.0], "note": "copying the person: it stands still"}
             with self.lock:
                 if self.behavior is not None:
                     self.behavior.finish("cancelled", "manual drive")

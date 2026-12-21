@@ -125,9 +125,13 @@ Limits:
 ## Copying a person (arms and head)
 
 `mimic.py` follows a person on a camera with MediaPipe pose landmarks and turns their arms and head
-into shoulder pitch/roll, neck yaw and head pitch. It streams these to `/upper_pose`. The walking
-policy keeps the legs and balance; the playground slews the head and arms at 4 rad/s and hands them
-back 1 s after the stream stops. Turn on **Copy the person** in the viewer (or `POST /mimic`), then:
+into shoulder pitch/roll, neck yaw and head pitch. It streams these to `/upper_pose`. The
+playground slews the head and arms at 4 rad/s and hands them back 1 s after the stream stops.
+While copying, the robot **stands still**: walking, turning and walk-type actions are refused until
+copying is turned off (waving, sitting and standing up still work), and the copy model `v15-copy`
+keeps the legs and balance. It was trained with wild arm swings: in simulation it did not fall in
+4 min of random arm swings while standing, where the main model fell 28 times. It is not the walker
+because it walks only about 60% as far with its arms moving and does not side-step from standstill. Turn on **Copy the person** in the viewer (or `POST /mimic`), then:
 
 ```
 uv venv --python 3.12 ../../llm/mimic-venv

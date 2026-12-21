@@ -100,14 +100,12 @@ class ViserUI:
 
             look.on_click(lambda _: self._try(lambda: sim.look_around(1.0)))
 
-            mimic = g.add_checkbox("Copy the person (arms + head)", initial_value=False,
+            mimic = g.add_checkbox("Copy the person (arms + head; stands still)", initial_value=False,
                                    hint="needs playground/mimic.py running with a camera (see README)")
 
             @mimic.on_update
             def _(_):
-                sim.mimic_on = mimic.value
-                if not mimic.value:
-                    sim.set_upper_pose(None)
+                sim.set_mimic(mimic.value)
 
         with g.add_folder("Policy"):
             self.policy_dd = g.add_dropdown("Policy", tuple(sim.registry.names()), initial_value=sim.policy.name)
