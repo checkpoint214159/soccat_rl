@@ -91,7 +91,7 @@ ROUTES = {
     "raise_hand": lambda s, b: _waited(s, s.raise_hand(b.get("arm", "right")), b),
     "greet": lambda s, b: {"greet": setattr(s, "greet", bool(b.get("enabled", True))) or s.greet},
     "person": lambda s, b: {"looking": setattr(s, "gaze", (bool(b.get("looking")), time.time())) or s.gaze[0]},
-    "free_play": lambda s, b: {"free_play": setattr(s, "free_play", bool(b.get("enabled", True))) or s.free_play},
+    "free_play": lambda s, b: s.set_free_play(bool(b.get("enabled", True))),
     "get_up": lambda s, b: s.get_up(),
     "lay_down": lambda s, b: s.lay_down(b.get("pose", "face_down")),
     "dont_stop": lambda s, b: {"dont_stop": setattr(s, "dont_stop", bool(b.get("enabled", True))) or s.dont_stop},

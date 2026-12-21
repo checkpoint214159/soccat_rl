@@ -730,6 +730,7 @@ class SimCore:
         self.greet, self.gaze = True, (False, 0.0)     # wave at someone who looks; (looking, when) from a real camera
         self.looked_s, self._away_s, self._greeted, self._greet_t, self._gaze_t = 0.0, 0.0, False, -1e9, 0.0
         self.free_play = False                         # the agent picks its own actions while nobody asks for anything
+        self.play_home = [0.0, 0.0]                    # and stays around here
         self.dont_stop, self._drive_on = False, None   # carry on with any action after a fall (per action: b.dont_stop)
         self.push_force, self.push_until = np.zeros(3), -1.0
         self.pusher_enabled = False
@@ -1133,6 +1134,16 @@ class SimCore:
                 self.upper_goal = {}
                 self.log("stopped copying the person")
             return {"on": self.mimic_on, "standing_still": self.mimic_on}
+
+    def set_free_play(self, on: bool) -> dict:
+        """Free play around where the robot is now. It needs its legs, so copying a person ends (and the other way round)."""
+        with self.lock:
+            if on and self.mimic_on:
+                self.set_mimic(False)
+            if on:
+                self.play_home = [round(v, 3) for v in self.robot_xy_yaw()[:2]]
+            self.free_play = bool(on)
+            return {"free_play": self.free_play, "home": self.play_home}
 
     def _no_walking_while_copying(self, what: str):
         if self.mimic_on:
@@ -1845,6 +1856,7 @@ class SimCore:
             self.policy.reset()
             self._driving = self.policy
             self._hold = None
+            self.play_home = [x, y]
             self.guard.reset()
             self._guard_t, self._blocked, self._step_until, self._step_seen, self._look_t0 = -1.0, None, -1.0, None, -1e9
             if self.behavior is not None:
@@ -2058,7 +2070,7 @@ class SimCore:
                 "pusher": {"enabled": self.pusher_enabled,
                            "position": [round(float(v), 3) for v in d.mocap_pos[self.pusher_mocap]]},
                 "objects": self._objects_info(),
-                "perception": self.perception_mode, "free_play": self.free_play,
+                "perception": self.perception_mode, "free_play": self.free_play, "play_home": self.play_home,
                 "person_looking_s": round(self.looked_s, 1),
                 "camera": self.camera_info(),
                 "recent_events": [f"t={t}: {e}" for t, e in list(self.events)[-8:]],

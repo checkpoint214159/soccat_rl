@@ -2,7 +2,7 @@
 
 The sim offers what is possible right now (objects in reach, sit or stand, wave at the person, ...); the LLM picks one,
 in character, and may say something. It can only answer with an offered action, so a small model cannot ask for anything
-the robot cannot do. Kept near the start point; the last few actions are not offered again. Any command from a human goes
+the robot cannot do. Kept near where it was when free play started or a human last asked for something; the last few actions are not offered again. Any command from a human goes
 first (agent.py), "stop" ends free play."""
 from __future__ import annotations
 
@@ -98,7 +98,7 @@ class FreePlay:
         if not st.get("free_play") or st["robot"]["fallen"] or (st.get("behaviour") or {}).get("status") == "running":
             self.next_t = time.time() + 0.5
             return None
-        opts = options(st, self.recent)
+        opts = options(st, self.recent, st.get("play_home", (0.0, 0.0)))
         self.n += 1
         try:
             if self.server is None:

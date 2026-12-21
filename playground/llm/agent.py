@@ -204,6 +204,8 @@ def main():
             msg = ex._call("POST", "/inbox", {})
             if msg.get("text"):
                 handle(be, ex, msg["text"])
+                if ex.state().get("free_play"):          # go on playing where that took it, not back where it began
+                    ex._call("POST", "/free_play", {"enabled": True})
                 play.human_spoke()
             elif play.tick() is None:
                 time.sleep(0.2)
