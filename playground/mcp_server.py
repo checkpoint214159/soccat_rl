@@ -144,6 +144,37 @@ def kick(ball_id: str | None = None, direction_deg: float | None = None, frame: 
 
 
 @mcp.tool()
+def chase_ball(kicks: int | None = None, wait: bool = True) -> dict:
+    """Look for a ball, walk to it, kick it and look for it again, until stopped, none is in sight, or `kicks` times."""
+    return _call("POST", "/chase_ball", {"kicks": kicks, "wait": wait, "timeout": 120}, timeout=130)
+
+
+@mcp.tool()
+def place_person(name: str = "Ada", x: float | None = None, y: float | None = None, yaw_deg: float | None = None,
+                 height_m: float = 1.2, remove: bool = False) -> dict:
+    """Put a stand-in person (Ada, Ben: enrolled; stranger: not) at world x, y; default 2 m ahead, facing the robot."""
+    return _call("POST", "/people", {"name": name, "x": x, "y": y, "yaw_deg": yaw_deg, "height_m": height_m, "remove": remove})
+
+
+@mcp.tool()
+def greet_people() -> dict:
+    """Look for people and greet them until stopped: enrolled ones by name from 0.5 m, others with a wave from afar."""
+    return _call("POST", "/greet_people", {})
+
+
+@mcp.tool()
+def look(yaw_deg: float = 0.0, pitch_deg: float = 0.0, seconds: float = 5.0) -> dict:
+    """Point the head: yaw + = left, pitch + = down (it moves -15..10 deg), for some seconds, also while walking."""
+    return _call("POST", "/look", {"yaw_deg": yaw_deg, "pitch_deg": pitch_deg, "seconds": seconds})
+
+
+@mcp.tool()
+def place_table(remove: bool = False) -> dict:
+    """Put the robot on a table (2.6 x 1.4 m) it could fall off, or take the table away. Walks stop before its edge."""
+    return _call("POST", "/table", {"remove": remove})
+
+
+@mcp.tool()
 def place_steps(x: float | None = None, y: float | None = None, yaw_deg: float | None = None, remove: bool = False) -> dict:
     """Put out the steps to climb (three of 8 mm, a platform, three down), centre at world x, y; default: 0.4 m ahead of
     the robot. remove=True takes them away."""
@@ -169,7 +200,8 @@ def set_arms_head(pose: dict, hold: bool = True) -> dict:
 
 @mcp.tool()
 def mimic(on: bool = True) -> dict:
-    """Copy the person's arms and head (needs playground/mimic.py running with a camera)."""
+    """Copy the person's arms and head (needs playground/mimic.py running with a camera). The robot stands still
+    while copying: walking is refused until mimic(on=False)."""
     return _call("POST", "/mimic", {"on": on})
 
 

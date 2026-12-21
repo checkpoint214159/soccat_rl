@@ -73,12 +73,34 @@ here in CPU MuJoCo, so check they still work after copying them in.
 
 ## Waving, and free play
 
+The main model is one-sided: as trained it slides 6-12 cm when it waves its right arm, freezes when told to step left,
+and does not walk with its head turned more than 10-20 degrees right. The other side of each works. So the playground runs it as
+its own mirror image (inputs and joint targets swapped left-right, `one_sided` in `policies_v15.json`) for those. Waves
+then slide 1-3 mm with either arm, and it side-steps both ways at about half the asked speed.
+
+**Walk straight (hold heading)**: told to walk without turning, the playground steers it back to the way it faced. The bare
+model curves about 2 deg/s at 0.18 m/s and 4 at 0.25; held, it stayed within about 2 deg, and 2-8 cm to the side after 10 s.
+Walking backwards it sometimes falls into a spinning gait (bare: 3 of 10 starts at 0.10 m/s, 6 of 10 at 0.15). The hold
+only slows that spin. The heading is the simulator's exact one; a real robot's would drift with its gyro.
+
 - **Wave**: button, "wave" (text or voice), or `POST /wave`. A fixed arm motion, not trained; works standing and sitting.
 - **Raise a hand**: button or `POST /raise_hand {"arm": "left"}`. Up for about 2 s, then back down.
 - **Wave when someone looks at it**: it waves after about 2.5 s of being looked at, once per look. "Someone" is the viewer's
   camera (in front, within 2 m, robot near the middle of the screen), or a real camera while `mimic.py` runs.
 - **Kick**: "Kick the nearest ball" button, "kick the red ball" (text or voice), or `POST /kick {"id": "ball_red"}`
   (optional `direction_deg`, `to`, `foot`). It lines the ball up with a foot and runs the trained kick `v15-kick`.
+- **Chase the ball** (button or `POST /chase_ball`): finds a ball, kicks it and looks for it again until stopped, or until
+  none is in sight.
+- **Look** (`POST /look {"yaw_deg": 30, "pitch_deg": 0}`): points the head for some seconds. While walking it turns
+  at most 17 deg to the right: the trained walker freezes with its head further that way (to the left is fine).
+  With "Keep off edges" on it does not look up while walking.
+- **Greet people**: "Put the person 2 m ahead", then "Greet people" (`POST /people`, `POST /greet_people`). It looks around,
+  walks up to about 0.5 m from someone it knows, waves and says the name, and backs off; it only waves at a stranger. The
+  people are stand-ins and their detection is simulated (`greeter.py`): nothing recognises a real face yet.
+- **Edges**: "Put the robot on a table" to try it. Any walk stops before an edge (`ledge.py`), while small steps down (8 mm)
+  are walked over with the stairs walker. It uses only a simulated 8x8 distance sensor in the head, which sees the floor from
+  45 cm ahead, so it remembers the floor it has seen. It does not help against shoves, or an edge close behind a robot that
+  has not looked there.
 - **Steps**: "Put steps in front of the robot", then "Climb", "climb the stairs" (text or voice) or `POST /climb`: onto the
   platform, and from there down the far side. Three 8 mm steps each way. The stairs walker `v15-stairs` drives while on the
   steps, then the main model takes over again (also after a fall). It is told where the steps are; it does not see them.
@@ -113,9 +135,13 @@ Limits:
 ## Copying a person (arms and head)
 
 `mimic.py` follows a person on a camera with MediaPipe pose landmarks and turns their arms and head
-into shoulder pitch/roll, neck yaw and head pitch. It streams these to `/upper_pose`. The walking
-policy keeps the legs and balance; the playground slews the head and arms at 4 rad/s and hands them
-back 1 s after the stream stops. Turn on **Copy the person** in the viewer (or `POST /mimic`), then:
+into shoulder pitch/roll, neck yaw and head pitch. It streams these to `/upper_pose`. The
+playground slews the head and arms at 4 rad/s and hands them back 1 s after the stream stops.
+While copying, the robot **stands still**: walking, turning and walk-type actions are refused until
+copying is turned off (waving, sitting and standing up still work), and the copy model `v15-copy`
+keeps the legs and balance. It was trained with wild arm swings: in simulation it did not fall in
+4 min of random arm swings while standing, where the main model fell 28 times. It is not the walker
+because it walks only about 60% as far with its arms moving and does not side-step from standstill. Turn on **Copy the person** in the viewer (or `POST /mimic`), then:
 
 ```
 uv venv --python 3.12 ../../llm/mimic-venv
