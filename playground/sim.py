@@ -26,7 +26,7 @@ import numpy as np
 from greeter import PEOPLE, GreeterMixin, add_people, set_person
 from ledge import FOV, LOOK_DOWN, RANGE, SENSOR, ZONES, LedgeGuard
 from perception import ObjectMemory, detect
-from policies import PolicyRegistry, Signals
+from policies import PolicyRegistry, Signals, mirror_tables
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -858,6 +858,8 @@ class SimCore:
         self.upper_goal: dict[str, float] = {}
         self.upper_now: np.ndarray | None = None
         self.upper_expires = 0.0
+        self._mirror = mirror_tables(m, list(SPEC.joint_names))
+        self._yaw_wanted, self._arm_wanted = 0.0, 0.0     # last step's head yaw; right minus left shoulder pitch
         self._go_t: float | None = None         # since when the robot has been told to move
         self.mimic_on = False   # playground/mimic.py streams /upper_pose only while this is on
         self.dadr = [int(m.joint(n).dofadr[0]) for n in SPEC.joint_names]
@@ -926,7 +928,24 @@ class SimCore:
             pol.last_action = old.last_action.copy()
             if pol.clock_period and getattr(old, "clock_period", None):
                 pol.phase = old.phase
+            pol.mirrored = False
+        if getattr(pol, "one_sided", False):
+            pol.mirror = self._mirror
+            pol.mirrored = self._pick_side(pol.mirrored)
         return pol
+
+    def _pick_side(self, mirrored: bool) -> bool:
+        """Run the walker as its own mirror image? As trained it freezes when told to step left or to walk with its head
+        turned right, and slides 6-12 cm when it waves its right arm; the other side of each is fine. So everything on
+        its weak side goes through the mirror. Nothing one-sided asked for: stay as it is, no needless switching."""
+        if self.fallen or self.posture != "stand":
+            return False
+        vx, vy, wz = self.cmd
+        if not self.cmd.any():                                   # standing: the raised arm decides
+            return self._arm_wanted > 0 if abs(self._arm_wanted) > 0.1 else mirrored
+        if abs(vy) > 0.03 and abs(vx) < 0.05:
+            return bool(vy > 0)
+        return self._yaw_wanted < 0 if abs(self._yaw_wanted) > 0.1 else mirrored
 
     def _tof(self, dirs):
         """The head's distance sensor: how far away is the first thing along each ray."""
@@ -1413,9 +1432,13 @@ class SimCore:
             self._go_t = None
         elif self._go_t is None:
             self._go_t = now
-        if "neck_yaw" in wanted and self._go_t is not None:
-            # the walker does not start with its head more than 10 deg to the right, and stops beyond about 20
-            wanted["neck_yaw"] = max(wanted["neck_yaw"], HEAD_RIGHT_MAX) if now - self._go_t > HEAD_START_S else 0.0
+        self._yaw_wanted = wanted.get("neck_yaw", 0.0)
+        self._arm_wanted = wanted.get("right_shoulder_pitch", 0.0) - wanted.get("left_shoulder_pitch", 0.0)
+        side = -1.0 if getattr(self._driving, "mirrored", False) else 1.0
+        if self._go_t is not None and side * self._yaw_wanted < -0.1:
+            # the walker does not start with its head more than 10 deg to its right, and stops beyond about 20
+            # (_pick_side avoids this by mirroring it, unless a sidestep needs the other side)
+            wanted["neck_yaw"] = side * max(side * self._yaw_wanted, HEAD_RIGHT_MAX) if now - self._go_t > HEAD_START_S else 0.0
         active = bool(wanted)
         joints = self.spec.joint_names
         arm_goal = np.array([wanted[n] - self.default_policy[joints.index(n)] if n in wanted else 0.0 for n in ARM_JOINTS], np.float32)

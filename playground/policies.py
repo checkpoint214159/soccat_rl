@@ -46,6 +46,28 @@ class Signals:
     dt: float                   # control period, s
 
 
+def mirror_tables(model, joints) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """(obs order, obs signs, joint order, joint signs) of a left-right mirror, for the 68 inputs. The same tables as
+    training's symmetry.py (a test compares them), without loading torch."""
+    import mujoco
+    d = mujoco.MjData(model)
+    mujoco.mj_kinematics(model, d)
+    root = d.xmat[model.body_rootid[model.jnt_bodyid[model.joint(joints[0]).id]]].reshape(3, 3)
+    other = [n.replace("left_", "right_") if n.startswith("left_") else n.replace("right_", "left_") for n in joints]
+    axis = {n: root.T @ d.xaxis[model.joint(n).id] for n in joints}
+    jp = [joints.index(o) for o in other]
+    js = [1.0 if -(axis[n] * [1, -1, 1]) @ axis[o] > 0 else -1.0 for n, o in zip(joints, other)]
+    order, sign = list(range(6)), [-1.0, 1.0, -1.0, 1.0, -1.0, 1.0]     # turn rates, gravity
+    for _ in range(3):                                                  # positions, speeds, last action
+        order += [len(order) + j for j in jp]
+        sign += js
+    for block in SPEC.command:
+        assert block.mirror_perm is None
+        order += range(len(order), len(order) + block.size)
+        sign += block.mirror_sign
+    return np.array(order), np.array(sign, np.float32), np.array(jp), np.array(js, np.float32)
+
+
 class OnnxVelocityPolicy:
     """An exported SoCCat velocity policy (obs normalizer baked in): 68-D, or the older 67-D / 69-D (gait clock)."""
 
@@ -74,9 +96,13 @@ class OnnxVelocityPolicy:
         self.description = description or (
             f"{self.obs_dim}-D ONNX velocity policy" + (" with gait clock" if self.clock_period else ""))
         self.limits = {k: tuple(v) for k, v in (limits or DEFAULT_LIMITS).items()}
+        self.one_sided = False       # better on one side: the playground may run it as its own mirror image
+        self.mirror = None           # mirror_tables(), set by the playground
+        self.mirrored = False
         self.reset()
 
     def reset(self) -> None:
+        self.mirrored = False
         self.last_action = np.zeros(16, dtype=np.float32)
         self.phase = 0.0
 
@@ -97,7 +123,12 @@ class OnnxVelocityPolicy:
             obs[0, self.sit_obs] = float(sit)
         if self.getup_obs is not None:
             obs[0, self.getup_obs] = float(getup)
-        self.last_action = self.sess.run(None, {self.in_name: obs})[0][0].astype(np.float32)
+        flip = self.mirrored and self.mirror is not None
+        if flip:
+            order, sign, joints, joint_sign = self.mirror
+            obs = obs[:, order] * sign
+        act = self.sess.run(None, {self.in_name: obs})[0][0].astype(np.float32)
+        self.last_action = act[joints] * joint_sign if flip else act     # always the robot's own left and right
         return self.last_action
 
     def info(self) -> dict:
@@ -143,6 +174,7 @@ class PolicyRegistry:
                 self._cache[name] = OnnxVelocityPolicy(
                     spec["onnx"], name=name, description=spec.get("description", ""),
                     limits=spec.get("limits"), clock_period=spec.get("clock_period"))
+                self._cache[name].one_sided = bool(spec.get("one_sided")) and self._cache[name].obs_dim == SPEC.obs_len
             else:
                 mod, cls = spec["python"].split(":")
                 obj = getattr(importlib.import_module(mod), cls)(**spec.get("kwargs", {}))

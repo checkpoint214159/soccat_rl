@@ -73,6 +73,11 @@ here in CPU MuJoCo, so check they still work after copying them in.
 
 ## Waving, and free play
 
+The main model is one-sided: as trained it slides 6-12 cm when it waves its right arm, freezes when told to step left,
+and does not walk with its head turned more than 10-20 degrees right. The other side of each works. So the playground runs it as
+its own mirror image (inputs and joint targets swapped left-right, `one_sided` in `policies_v15.json`) for those. Waves
+then slide 1-3 mm with either arm, and it side-steps both ways at about half the asked speed.
+
 - **Wave**: button, "wave" (text or voice), or `POST /wave`. A fixed arm motion, not trained; works standing and sitting.
 - **Raise a hand**: button or `POST /raise_hand {"arm": "left"}`. Up for about 2 s, then back down.
 - **Wave when someone looks at it**: it waves after about 2.5 s of being looked at, once per look. "Someone" is the viewer's
