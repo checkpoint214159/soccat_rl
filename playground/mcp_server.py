@@ -78,7 +78,7 @@ def walk(vx: float = 0.0, vy: float = 0.0, wz: float = 0.0, duration: float = 2.
 @mcp.tool()
 def walk_to(x: float, y: float, heading_deg: float | None = None, frame: str = "world",
             speed: float = 0.2, dont_stop: bool = False, wait: bool = True, timeout: float = 90.0) -> dict:
-    """Walk (closed loop) to a floor point, optionally ending at a heading. frame='world' or 'robot'
+    """Walk (closed loop) to a floor point, around what is in the way, optionally ending at a heading. frame='world' or 'robot'
     (x forward, y left of where the robot stands now; heading then relative to the current heading).
     dont_stop: if it falls, get up and carry on."""
     return _call("POST", "/walk_to", {"x": x, "y": y, "heading_deg": heading_deg, "frame": frame, "speed": speed,
@@ -87,9 +87,27 @@ def walk_to(x: float, y: float, heading_deg: float | None = None, frame: str = "
 
 @mcp.tool()
 def go_to_object(object_id: str, standoff: float = 0.12, dont_stop: bool = False, wait: bool = True, timeout: float = 90.0) -> dict:
-    """Walk up to a spawned object (stopping `standoff` m short of its surface) and face it. To push an
+    """Walk up to an object, around what is in the way (stopping `standoff` m short of its surface) and face it. To push an
     object, go to it with a small standoff, then walk forward into it."""
     return _call("POST", "/go_to_object", {"id": object_id, "standoff": standoff, "dont_stop": dont_stop, "wait": wait, "timeout": timeout})
+
+
+@mcp.tool()
+def find_object(kind: str | None = None, color: str | None = None, approach: bool = True, radius: float = 3.0,
+                wait: bool = True, timeout: float = 300.0) -> dict:
+    """Search for something by kind (ball, cube, crate, ...) and / or colour and walk up to it, around walls and other things.
+    Made for set_perception('eye'), where the robot only knows what it has seen: it looks all around, then goes to where most
+    floor not looked at yet comes into view, up to `radius` m from here. approach=False: only find it. The id it found is in
+    behaviour.params.found, for go_to_object, push_object or kick afterwards. Fails when there is nothing left to look at."""
+    return _call("POST", "/find", {"kind": kind, "color": color, "approach": approach, "radius": radius, "wait": wait,
+                                   "timeout": timeout}, timeout=timeout + 10)
+
+
+@mcp.tool()
+def place_walls(walls: list[dict]) -> dict:
+    """Put out walls 40 cm high, replacing those there: [{"x", "y", "yaw_deg", "length"}], centre and direction, at most 12.
+    An empty list takes them away."""
+    return _call("POST", "/walls", {"walls": walls})
 
 
 @mcp.tool()

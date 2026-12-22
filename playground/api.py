@@ -55,14 +55,28 @@ def _mic_state(sim: SimCore) -> dict:
     return {"mode": sim.mic["mode"], "holding": time.time() < sim.mic["hold_until"], "status": sim.mic["status"]}
 
 
+def _perception(sim: SimCore, b: dict) -> dict:
+    if b.get("mode") in ("eye", "truth"):
+        sim.perception_mode = b["mode"]
+    if b.get("ranging") in ("depth", "floor"):
+        sim.eye_ranging = b["ranging"]
+        sim.memory.clear()                       # the two do not mix: only one knows how sure it is
+    if b.get("forget"):
+        sim.memory.clear()
+    return {"mode": sim.perception_mode, "ranging": sim.eye_ranging, "seen": list(sim.memory.objects)}
+
+
 ROUTES = {
     "command": lambda s, b: _waited(s, s.set_command(b.get("vx", 0), b.get("vy", 0), b.get("wz", 0),
                                                       b.get("duration", 2.0)), b),
     "stop": lambda s, b: s.stop(),
     "walk_to": lambda s, b: _waited(s, s.walk_to(b["x"], b["y"], b.get("heading_deg"), b.get("frame", "world"),
-                                                 b.get("tolerance", 0.05), b.get("speed", 0.2)), b),
+                                                 b.get("tolerance", 0.05), b.get("speed", 0.2), b.get("avoid", True)), b),
     "go_to_object": lambda s, b: _waited(s, s.go_to_object(b["id"], b.get("standoff", 0.12),
-                                                           b.get("speed", 0.2)), b),
+                                                           b.get("speed", 0.2), b.get("avoid", True)), b),
+    "find": lambda s, b: _waited(s, s.find(b.get("id"), b.get("kind"), b.get("color"), b.get("approach", True), b.get("radius", 3.0),
+                                           b.get("standoff", 0.12)), b),
+    "walls": lambda s, b: s.place_walls(b.get("walls", [])),
     "push_object": lambda s, b: _waited(s, s.push_object(b["id"], None if b.get("until_stopped") else b.get("distance", 0.2), b.get("direction_deg"),
                                                          b.get("frame", "robot"), b.get("to"),
                                                          b.get("speed", 0.2)), {**b, "wait": b.get("wait") and not b.get("until_stopped")}),
@@ -79,9 +93,7 @@ ROUTES = {
     "steps": lambda s, b: s.place_steps(b.get("x"), b.get("y"), b.get("yaw_deg"), bool(b.get("remove", False))),
     "stairs_mode": lambda s, b: s.set_stairs_mode(b.get("enabled", True)),
     "look_around": lambda s, b: _waited(s, s.look_around(b.get("turns", 1.0)), b),
-    "perception": lambda s, b: (setattr(s, "perception_mode", b.get("mode", "eye")) if b.get("mode") in ("eye", "truth")
-                                else None, s.memory.clear() if b.get("forget") else None,
-                                {"mode": s.perception_mode, "seen": list(s.memory.objects)})[2],
+    "perception": lambda s, b: _perception(s, b),
     "perceive": lambda s, b: {"detections": s.perceive(), "memory": s._objects_info()},
     "turn": lambda s, b: _waited(s, s.turn_to(b["heading_deg"], b.get("relative", False)), b),
     "wait": lambda s, b: s.wait(b.get("id"), float(b.get("timeout", 60))),

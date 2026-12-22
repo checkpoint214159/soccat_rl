@@ -24,8 +24,9 @@ import mujoco
 import numpy as np
 
 from greeter import PEOPLE, GreeterMixin, add_people, see_people, set_person
-from ledge import FOV, LOOK_DOWN, RANGE, SENSOR, ZONES, LedgeGuard
-from perception import ObjectMemory, detect
+from ledge import FOV, LOOK_DOWN, NOISE, RANGE, SENSOR, ZONES, LedgeGuard
+from navigate import CELL, KEEP_OFF, Field, ObstacleMap, SeenFloor
+from perception import ObjectMemory, detect, detect_by_floor
 from policies import PolicyRegistry, Signals, mirror_tables
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,6 +80,7 @@ OBJECT_KINDS = {
     "ball":       {"type": "sphere", "half": 0.03,  "mass": 0.03,  "count": 6, "note": "6 cm ball, 30 g"},
     "big_ball":   {"type": "sphere", "half": 0.07,  "mass": 0.06,  "count": 3, "note": "14 cm ball, 60 g"},
 }
+WALLS, WALL_H, WALL_THICK = 12, 0.40, 0.04   # walls to put out (m)
 PROP_FRICTION = 0.35   # cardboard / plastic on a smooth floor (priority 1, so the floor's 1.0 does not win)
 # The walker stands still on a zero-ish command: measured 0.09 m/s -> 0, 0.12 -> 0.14; behaviours never ask for less.
 MIN_SPEED, MIN_TURN = 0.11, 0.3
@@ -139,16 +141,51 @@ class TimedCommand(Behavior):
 
 class WalkTo(Behavior):
     """Go to a floor point (optionally ending at a heading). target_fn() -> (x, y) is re-evaluated
-    every step, so it can follow a moving object."""
+    every step, so it can follow a moving object. With `avoid` it goes around what its distance sensor and its eye
+    have found (navigate.py). goal: () -> (x, y, how near to stop, radius of the thing there, its id), when the target is a
+    thing: that one is no obstacle, and it may stop on any side of it."""
 
-    def __init__(self, kind, params, target_fn, heading=None, tol=0.05, speed=0.2, timeout=60.0):
+    REPLAN_S, GIVE_UP_S = 0.5, 12.0
+
+    def __init__(self, kind, params, target_fn, heading=None, tol=0.05, speed=0.2, timeout=60.0, avoid=True, goal=None):
         super().__init__(kind, params, timeout)
         self.target_fn, self.heading, self.tol, self.speed = target_fn, heading, tol, speed
-        self.arrived = False
+        self.arrived, self.avoid, self.goal = False, avoid, goal
+        self.way, self.field, self.t_plan, self.t_check, self.stuck = None, None, -1e9, -1e9, None
+
+    def _around(self, sim, x, y, tx, ty):
+        """The next point to walk to: the target itself when nothing is in between, None when there is no way."""
+        now = float(sim.data.time)
+        gx, gy, stop, r, oid = self.goal() if self.goal else (tx, ty, 0.0, 0.0, None)
+        if now - self.t_plan >= self.REPLAN_S or now < self.t_plan:
+            points, discs = sim.obstacles([(gx, gy, r + 0.07)] if r else (), skip=oid)
+            self.t_plan, self.field = now, Field((x, y), [(gx, gy)], points, discs)
+            self.way = None if self.field.open_line((x, y), (tx, ty)) else self.field.way((gx, gy), stop)
+            self.straight = self.field.open_line((x, y), (tx, ty))
+        if self.straight:
+            return tx, ty
+        if self.way is None:
+            return None
+        self.field.start = np.array([x, y])
+        k = int(np.hypot(*(self.way - [x, y]).T).argmin())           # drop what lies behind
+        self.way = np.vstack([[x, y], self.way[k + 1:]]) if k + 1 < len(self.way) else np.array([[x, y], self.way[-1]])
+        return tuple(self.field.aim(self.way))
 
     def command(self, sim):
         x, y, yaw = sim.robot_xy_yaw()
         tx, ty = self.target_fn()
+        if self.avoid and not self.arrived and math.hypot(tx - x, ty - y) >= self.tol:
+            via, now = self._around(sim, x, y, tx, ty), float(sim.data.time)
+            if via is None:                                      # wait, facing it: the way may clear, or it saw wrong
+                self.stuck = now if self.stuck is None else self.stuck
+                if now - self.stuck > self.GIVE_UP_S:
+                    self.finish("failed", "there is no way through that I can see")
+                    return np.zeros(3, np.float32)
+                e = wrap(math.atan2(ty - y, tx - x) - yaw)
+                return np.array([0, 0, np.clip(2.0 * e, -0.6, 0.6) if abs(e) > 0.2 else 0.0], np.float32)
+            self.stuck = None
+            if via != (tx, ty):
+                return self._pass(sim, via, x, y, yaw)
         dx, dy = tx - x, ty - y
         c, s = math.cos(yaw), math.sin(yaw)
         fx, ly = c * dx + s * dy, -s * dx + c * dy          # target in the robot frame
@@ -172,8 +209,120 @@ class WalkTo(Behavior):
         wz = float(np.clip(1.5 * bearing, -0.6, 0.6)) if dist > 0.15 else 0.0
         return np.array([vx, vy, wz], np.float32)
 
+    def _pass(self, sim, via, x, y, yaw):
+        """Walk towards a point on the way, without stopping there."""
+        b = wrap(math.atan2(via[1] - y, via[0] - x) - yaw)
+        if abs(b) > 0.7:
+            return np.array([0, 0, np.clip(2.0 * b, -0.8, 0.8)], np.float32)
+        lim = sim.policy_limits()
+        v = min(lim["vx"][1], self.speed) * max(0.6, math.cos(1.5 * b))
+        return np.array([v, 0.0, np.clip(1.8 * b, -0.7, 0.7)], np.float32)
+
     def interrupted(self):
-        self.arrived = False                                 # the fall may have moved it: walk back first
+        self.arrived, self.t_plan, self.stuck = False, -1e9, None    # the fall may have moved it: walk back first
+
+
+class Find(Behavior):
+    """Search the room for something and, if asked to, walk up to it: look all around, then go where most of the floor not
+    looked at yet comes into view, until it is seen or there is nothing left to look at within `radius` m."""
+
+    NEW_SECTOR, NEW_PLACE = 0.06, 0.25               # m2 of new floor that make a look, or a walk, worth it
+
+    def __init__(self, sim, want: dict, approach=True, radius=3.0, standoff=0.12, speed=0.2):
+        self.want = {k: v for k, v in want.items() if v}
+        super().__init__("find", {**self.want, "approach": approach, "state": "look around", "found": None}, timeout=300.0)
+        self.approach, self.standoff, self.speed = approach, standoff, speed
+        self.home = np.array(sim.robot_xy_yaw()[:2])
+        self.radius, self.floor = radius, SeenFloor(self.home, radius)
+        self.walk, self.lost, self.t_look, self.sectors = None, 0, -1e9, None
+        self.bad: list = []                          # places it could not get to
+
+    def interrupted(self):
+        if self.walk is not None:
+            self.walk.interrupted()
+
+    def _found(self, sim):
+        x, y, _ = sim.robot_xy_yaw()
+        hits = []
+        for oid, kind, color, p, votes in sim.known_objects():
+            if votes >= 2 and all({"id": oid, "kind": kind, "color": color}[k] == v for k, v in self.want.items()):
+                hits.append((math.hypot(p[0] - x, p[1] - y), oid))
+        return min(hits)[1] if hits else None
+
+    def _go(self, state, walk, now):
+        self.walk, self.params["state"] = walk, state
+        walk.t0 = now
+
+    def command(self, sim):
+        now, still = float(sim.data.time), np.zeros(3, np.float32)
+        x, y, yaw = sim.robot_xy_yaw()
+        points = sim.map.points(least=1)
+        if now - self.t_look >= 0.1:
+            self.t_look = now
+            self.floor.mark(points, (x, y), yaw)
+        oid = self._found(sim)
+        if oid is not None and self.params["found"] != oid:
+            self.params["found"] = oid
+            sim.log(f"find: I see {oid}")
+            if self.approach:
+                self._go("walk up to it", sim.approach(oid, self.standoff, self.speed), now)
+        if oid is not None and not self.approach:
+            r = sim._rel(sim.object_xy(oid))
+            self.finish("done", f"found {oid}, {r['distance_m']:.1f} m away at {r['bearing_deg']:+.0f} deg")
+            return still
+        if oid is None and self.params["found"]:             # not where it was thought to be: search on
+            self.lost += 1
+            self.params["found"], self.walk = None, None
+            sim.log("find: it is not there any more, looking on")
+        if self.walk is not None:
+            try:
+                cmd = self.walk.command(sim)
+            except KeyError:                                 # its label changed with a better view
+                self.params["found"], self.walk = None, None
+                return still
+            if self.walk.status == "running" and now - self.walk.t0 < self.walk.timeout:
+                return cmd
+            ok, why = self.walk.status == "done", self.walk.message or "timed out"
+            if self.params["found"]:
+                self.finish("done" if ok else "failed", f"found {self.params['found']}, {'standing in front of it' if ok else why}")
+                return still
+            if not ok:
+                self.bad.append(self.place)
+            self.walk, self.sectors = None, None
+            self.params["state"] = "look around"
+        new = self.floor.new_from(points, (x, y))            # which directions from here have floor not looked at?
+        want = np.flatnonzero(new > self.NEW_SECTOR)
+        if len(want):
+            a = np.array([wrap(q) for q in (want + 0.4) * 2 * math.pi / len(new) - yaw])
+            turn = getattr(self, "turning", 1.0)             # go on the way it is turning
+            ahead = a * turn
+            self.turning = turn if (ahead > -0.35).any() else -turn
+            return np.array([0, 0, 0.5 * self.turning], np.float32)
+        self.place = self._next_place(sim, points, x, y)
+        if self.place is None or self.lost > 3:
+            what = " ".join(str(self.want[k]) for k in ("id", "color", "kind") if k in self.want) or "anything"
+            self.finish("failed", f"looked everywhere within {self.radius:g} m that I can get to: no {what}")
+            return still
+        sim.log(f"find: nothing here, going to look from ({self.place[0]:+.1f}, {self.place[1]:+.1f})")
+        self._go("go and look elsewhere", WalkTo("walk_to", {}, lambda p=self.place: p, None, 0.12, self.speed, timeout=60.0), now)
+        return still
+
+    def _next_place(self, sim, points, x, y):
+        solid, discs = sim.obstacles()
+        r = self.radius
+        f = Field((x, y), [self.home - r, self.home + r], solid, discs, margin=0.1)
+        best, best_score = None, 0.0
+        step = 8                                             # every 40 cm
+        for i in range(step // 2, f.shape[0], step):
+            for j in range(step // 2, f.shape[1], step):
+                p, c = f.xy[i, j], f.cost[i, j]
+                if not np.isfinite(c) or f.clear[i, j] < KEEP_OFF + CELL or np.hypot(*(p - self.home)) > r \
+                        or any(math.dist(p, b) < 0.25 for b in self.bad):
+                    continue
+                new = self.floor.gain(points, p)
+                if new > self.NEW_PLACE and new / (c + 1.0) > best_score:
+                    best, best_score = (float(p[0]), float(p[1])), new / (c + 1.0)
+        return best
 
 
 class TurnTo(Behavior):
@@ -748,6 +897,13 @@ class SimCore:
         # head camera has seen (perception.py), remembered in world coordinates
         self.perception_mode = "truth"
         self.memory = ObjectMemory()
+        # how far away a thing seen by the eye is: "depth" = the renderer's exact depth image, which no real camera has;
+        # "floor" = from where it touches the floor in the picture, as one camera can
+        self.eye_ranging, self.auto_perceive = "depth", True
+        self.map = ObstacleMap()                       # what the distance sensor found standing around (navigate.py)
+        self.walls: list[tuple] = []                   # (x, y, yaw, length) of the walls that are out
+        self.odometry: dict | None = None              # errors of the robot's own sense of place, see set_odometry
+        self._sense_rng = np.random.default_rng(seed + 1)
         self.mic = {"mode": "off", "hold_until": 0.0, "status": "voice off (needs agent.py --voice)"}
         self.steps: tuple | None = None                # (x, y, yaw) of the steps while they are out
         self.people: dict[str, tuple] = {}             # stand-ins that are out: name -> (x, y, yaw, height)
@@ -791,6 +947,9 @@ class SimCore:
         def edit(spec: mujoco.MjSpec):
             for k in list(spec.keys):
                 spec.delete(k)  # props change nq; the robot's STAND state is set by hand
+            for t in spec.textures:
+                if t.name == "groundplane":     # grey instead of blue: the eye goes by colour and would see blue things
+                    t.rgb1, t.rgb2 = [0.30, 0.30, 0.31], [0.21, 0.21, 0.22]
             head = spec.body("head_pitch")
             head.add_camera(name="eye", pos=eye_pos, xyaxes=xy, fovy=70)
             wb = spec.worldbody
@@ -806,6 +965,10 @@ class SimCore:
                 sb.add_geom(name=f"step{i}", type=mujoco.mjtGeom.mjGEOM_BOX, pos=[0, 0, i * STEP_H - 0.1],
                             size=[STEPS_HALF - (i - 1) * STEP_RUN, STEP_WIDTH / 2, 0.1],
                             rgba=[0.55 + 0.1 * i, 0.5 + 0.1 * i, 0.4 + 0.1 * i, 1.0], contype=15, conaffinity=15, condim=3)
+            for i in range(WALLS):                      # to walk around and to look behind
+                b = wb.add_body(name=f"wall{i}", mocap=True, pos=[-40.0 - i, 20.0, -2.0])
+                b.add_geom(name=f"wall{i}", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.5, WALL_THICK / 2, WALL_H / 2], pos=[0, 0, WALL_H / 2],
+                           rgba=[0.72, 0.72, 0.74, 1.0], contype=15, conaffinity=15, condim=3)
             for kind, k in OBJECT_KINDS.items():
                 for (cname, rgb), _ in zip(COLORS, range(k["count"])):
                     oid = f"{kind}_{cname}"
@@ -887,9 +1050,40 @@ class SimCore:
     def log(self, text: str):
         self.events.append((round(float(self.data.time), 2), text))
 
-    def robot_xy_yaw(self):
+    def true_xy_yaw(self):
         p = self.data.xpos[self.trunk]
         return float(p[0]), float(p[1]), yaw_of(self.data.xmat[self.trunk].reshape(3, 3))
+
+    def robot_xy_yaw(self):
+        """Where the robot thinks it is: the simulator's exact pose, or with set_odometry() one that drifts."""
+        return self.true_xy_yaw() if self.odometry is None else tuple(self.odometry["now"])
+
+    def set_odometry(self, distance=0.92, turn=1.02, drift_deg_s=0.05) -> None:
+        """Let the robot's sense of place drift as counting steps and a gyro would: it notices `distance` of the way it goes,
+        `turn` of its turns, plus a slow drift. The numbers are assumptions. None as distance: exact again."""
+        with self.lock:
+            here = self.true_xy_yaw()
+            self.odometry = None if distance is None else {"distance": distance, "turn": turn, "drift": math.radians(drift_deg_s),
+                                                           "now": list(here), "true": here}
+
+    def _count_steps(self):
+        o = self.odometry
+        x, y, yaw = self.true_xy_yaw()
+        x0, y0, yaw0 = o["true"]
+        dx, dy, a = x - x0, y - y0, o["now"][2] - yaw0
+        o["true"] = (x, y, yaw)
+        o["now"][0] += o["distance"] * (math.cos(a) * dx - math.sin(a) * dy)
+        o["now"][1] += o["distance"] * (math.sin(a) * dx + math.cos(a) * dy)
+        o["now"][2] = wrap(o["now"][2] + o["turn"] * wrap(yaw - yaw0) + o["drift"] * CONTROL_DT)
+
+    def _believer(self):
+        """-> f(pos, mat): a sensor's pose in the world, moved to where the robot thinks it is now."""
+        if self.odometry is None:
+            return lambda pos, mat: (pos, mat)
+        (x, y, yaw), (bx, by, byaw) = self.odometry["true"], self.odometry["now"]
+        c, s = math.cos(byaw - yaw), math.sin(byaw - yaw)
+        R = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]])
+        return lambda pos, mat: (R @ (pos - [x, y, 0]) + [bx, by, 0], R @ mat)
 
     def in_steps_frame(self):
         """-> x along the steps, y across, yaw relative to them."""
@@ -989,6 +1183,35 @@ class SimCore:
             out[i] = np.nan if own else np.inf if r < 0 else r
         return out
 
+    def _sense(self, now: float):
+        """One frame of the 8x8 sensor for the ledge guard and the obstacle map."""
+        x, y, yaw = self.robot_xy_yaw()
+        hid = self.model.body("head_pitch").id
+        R = self.data.xmat[hid].reshape(3, 3)
+        self._tof_pos = self.data.xpos[hid] + R @ SENSOR
+        pos, mat = self._believer()(self._tof_pos, R)
+        frame = {}
+
+        def cast(dirs):
+            frame["dirs"], frame["dist"] = dirs, self._tof(dirs if self.odometry is None else dirs @ mat @ R.T)
+            return frame["dist"]
+        self.guard.look(pos, mat, (x, y, self.ground()), cast)
+        r = frame["dist"] * (1 + NOISE * self._sense_rng.standard_normal(len(frame["dist"])))
+        if not self.fallen and self.data.xmat[self.trunk][8] > 0.9:
+            self.map.look(pos, frame["dirs"], r, self.ground(), now, (x, y), RANGE)
+
+    def known_objects(self) -> list[tuple]:
+        """[(id, kind, colour, (x, y), times seen)] of what the robot knows of: the simulator's list or what its eye found."""
+        if self.perception_mode == "eye":
+            return [(k, o["kind"], o["color"], o["position"][:2], sum(o["votes"].values())) for k, o in list(self.memory.objects.items())]
+        return [(k, s["kind"], s["color"], self.data.xpos[s["body"]][:2].tolist(), 9) for k, s in list(self.active.items())]
+
+    def obstacles(self, without=(), skip=None) -> tuple:
+        """What to walk around: (points, discs), leaving out discs `without` (x, y, r) and the object `skip`."""
+        discs = [(*p, OBJECT_KINDS[kind]["half"]) for oid, kind, _, p, _ in self.known_objects()
+                 if oid != skip and not any(math.dist(p, w[:2]) < w[2] for w in without)]
+        return self.map.points(without=without), discs
+
     def distance_ahead(self) -> float:
         """From the robot's centre to the nearest thing standing in its way, by the head's distance sensor (inf: nothing seen)."""
         hid = self.model.body("head_pitch").id
@@ -1010,17 +1233,16 @@ class SimCore:
         return best
 
     def _mind_edges(self, now: float):
-        """Hold back any walk that leads over an edge; take the stairs walker for small steps."""
+        """Look with the distance sensor; hold back any walk that leads over an edge; take the stairs walker for small steps."""
+        look = now - self._guard_t >= 0.1 or now < self._guard_t
+        if look:
+            self._guard_t = now
+            self._sense(now)
         if not self.ledge_guard or self.fallen:
             self._blocked = None
             return
         x, y, yaw = self.robot_xy_yaw()
-        if now - self._guard_t >= 0.1 or now < self._guard_t:
-            self._guard_t = now
-            hid = self.model.body("head_pitch").id
-            R = self.data.xmat[hid].reshape(3, 3)
-            self._tof_pos = self.data.xpos[hid] + R @ SENSOR
-            self.guard.look(self._tof_pos, R, (x, y, self.ground()), self._tof)
+        if look:
             self._step_seen = self.guard.step_ahead(x, y, yaw, float(self.cmd[0]), float(self.cmd[1]))
             if self._step_seen == "step":
                 self._step_until = now + 1.5
@@ -1171,6 +1393,8 @@ class SimCore:
         """One 50 Hz control step (call with the lock held)."""
         d = self.data
         now = float(d.time)
+        if self.odometry is not None:
+            self._count_steps()
         if now - self._gaze_t >= 0.1 or now < self._gaze_t:
             self._greet_step(now)
         b = self.behavior
@@ -1469,6 +1693,8 @@ class SimCore:
             wanted = b.pose(now)
         if isinstance(b, Greeter) and not self.fallen and self.posture == "stand":
             wanted = b.pose(now)
+        if isinstance(b, Find) or (isinstance(b, WalkTo) and b.avoid):
+            wanted["head_pitch"] = LOOK_DOWN     # nearer floor and lower things come into the distance sensor's view
         if self.upper_goal and (self.upper_expires <= 0 or time.time() < self.upper_expires):
             wanted.update(self.upper_goal)      # a gesture / mimic asked for from outside wins
         if self.ledge_guard and not self.fallen:        # nothing may turn its eyes off the floor while it walks
@@ -1669,7 +1895,8 @@ class SimCore:
             self.cmd_source = "stop"
         return {"stopped": True}
 
-    def walk_to(self, x, y, heading_deg=None, frame="world", tolerance=0.05, speed=0.2) -> dict:
+    def walk_to(self, x, y, heading_deg=None, frame="world", tolerance=0.05, speed=0.2, avoid=True) -> dict:
+        """avoid: go around what is in the way (else in a straight line, whatever stands there)."""
         with self.lock:
             rx, ry, yaw = self.robot_xy_yaw()
             if frame == "robot":   # x = forward, y = left of the robot's current pose
@@ -1681,33 +1908,71 @@ class SimCore:
         h = None if heading_deg is None else math.radians(heading_deg)
         params = {"x": round(x, 3), "y": round(y, 3), "heading_deg": heading_deg}
         return self._start(WalkTo("walk_to", params, lambda: (x, y), h, tolerance, speed,
-                                  timeout=15.0 + dist / 0.05))
+                                  timeout=(30.0 if avoid else 15.0) + dist / 0.05, avoid=avoid))
 
-    def go_to_object(self, oid, standoff=0.12, speed=0.2) -> dict:
-        with self.lock:
-            self.object_xy(oid)   # raises if unknown / not seen
-            kind = self.memory.objects[oid]["kind"] if self.perception_mode == "eye" else self._slot(oid)["kind"]
+    def approach(self, oid, standoff=0.12, speed=0.2, avoid=True) -> WalkTo:
+        """The walk up to an object, ending `standoff` m short of it and facing it."""
+        self.object_xy(oid)   # raises if unknown / not seen
+        kind = self.memory.objects[oid]["kind"] if self.perception_mode == "eye" else self._slot(oid)["kind"]
         half = OBJECT_KINDS[kind]["half"]
+        back = standoff + half
 
         def target():  # a point `standoff` short of the object's centre, on the robot-object line
             ox, oy = self.object_xy(oid)
             rx, ry, _ = self.robot_xy_yaw()
             dx, dy = ox - rx, oy - ry
             n = math.hypot(dx, dy) or 1.0
-            back = standoff + half
             return (ox - dx / n * back, oy - dy / n * back) if n > back else (rx, ry)
-
-        with self.lock:
-            dist = math.hypot(*(self.object_xy(oid) - np.array(self.robot_xy_yaw()[:2])))
 
         def face():  # end facing the object
             ox, oy = self.object_xy(oid)
             rx, ry, _ = self.robot_xy_yaw()
             return math.atan2(oy - ry, ox - rx)
 
-        b = WalkTo("go_to_object", {"object": oid, "standoff_m": standoff}, target, face, 0.04, speed,
-                   timeout=15.0 + dist / 0.05)
+        dist = math.hypot(*(self.object_xy(oid) - np.array(self.robot_xy_yaw()[:2])))
+        return WalkTo("go_to_object", {"object": oid, "standoff_m": standoff}, target, face, 0.04, speed,
+                      timeout=(30.0 if avoid else 15.0) + dist / 0.05, avoid=avoid, goal=lambda: (*self.object_xy(oid), back, half, oid))
+
+    def go_to_object(self, oid, standoff=0.12, speed=0.2, avoid=True) -> dict:
+        with self.lock:
+            b = self.approach(oid, standoff, speed, avoid)
         return self._start(b)
+
+    def find(self, what=None, kind=None, color=None, approach=True, radius=3.0, standoff=0.12) -> dict:
+        """Search for an object by id ("ball_red") or by kind and / or colour, and walk up to it."""
+        if what in OBJECT_KINDS:
+            what, kind = None, what
+        elif what in dict(COLORS):
+            what, color = None, what
+        if what:
+            kind, _, color = what.rpartition("_")
+        if (kind and kind not in OBJECT_KINDS) or (color and color not in dict(COLORS)) or not (kind or color):
+            raise KeyError(f"cannot look for {what or kind or color!r}; kinds: {', '.join(OBJECT_KINDS)}; colours: {', '.join(dict(COLORS))}")
+        with self.lock:
+            b = Find(self, {"kind": kind, "color": color}, approach, float(np.clip(radius, 0.5, 6.0)), standoff)
+        return self._start(b)
+
+    def place_walls(self, walls: list[dict]) -> dict:
+        """Put out walls (40 cm high), replacing those there: [{"x", "y", "yaw_deg", "length"}], centre and direction; [] = none."""
+        if len(walls) > WALLS:
+            raise ValueError(f"at most {WALLS} walls")
+        new = [(float(w["x"]), float(w["y"]), math.radians(float(w.get("yaw_deg", 0.0))), float(np.clip(w.get("length", 1.0), 0.05, 8.0)))
+               for w in walls]
+        with self.lock:
+            m, d = self.model, self.data
+            for i in range(WALLS):
+                g, k = m.geom(f"wall{i}").id, m.body_mocapid[m.body(f"wall{i}").id]
+                x, y, a, n = new[i] if i < len(new) else (-40.0 - i, 20.0, 0.0, 1.0)
+                m.geom_size[g][0], m.geom_rbound[g] = n / 2, math.hypot(n / 2, WALL_THICK / 2, WALL_H / 2)
+                d.mocap_pos[k] = [x, y, 0.0 if i < len(new) else -2.0]
+                d.mocap_quat[k] = [math.cos(a / 2), 0, 0, math.sin(a / 2)]
+            self.walls = new
+            self.map.clear()
+            mujoco.mj_forward(m, d)
+            return {"walls": self.walls_info()}
+
+    def walls_info(self) -> list[dict]:
+        return [{"x": round(x, 2), "y": round(y, 2), "yaw_deg": round(math.degrees(a), 1), "length": n} for x, y, a, n in self.walls]
 
     def push_object(self, oid, distance=0.2, direction_deg=None, frame="robot", to=None, speed=0.2) -> dict:
         """Push `oid` `distance` m. Direction: `to` = [x, y] world goal (distance = how far the object is from it),
@@ -1872,6 +2137,9 @@ class SimCore:
             self._hold = None
             self.play_home = [x, y]
             self.guard.reset()
+            self.map.clear()
+            if self.odometry is not None:
+                self.odometry.update(now=[x, y, yaw], true=(x, y, yaw))
             self._guard_t, self._blocked, self._step_until, self._step_seen, self._look_t0 = -1.0, None, -1.0, None, -1e9
             if self.behavior is not None:
                 self.behavior.finish("cancelled", "robot reset")
@@ -2079,7 +2347,8 @@ class SimCore:
                 "behaviour": b.info(float(d.time)) if b else None,
                 "policy": self.policy_info(), "driving": getattr(self._driving, "name", None),
                 "stairs_mode": self.stairs_mode, "steps": self.steps_info(), "table": self.table_info(),
-                "people": self.people_info(),
+                "people": self.people_info(), "walls": self.walls_info(),
+                "nearest_obstacle_m": self.map.ahead(*self.robot_xy_yaw()),
                 "ledge_guard": {"on": self.ledge_guard, "edge_seen": self.guard.careful, "holding_back": self._blocked is not None},
                 "pusher": {"enabled": self.pusher_enabled,
                            "position": [round(float(v), 3) for v in d.mocap_pos[self.pusher_mocap]]},
@@ -2130,7 +2399,11 @@ class SimCore:
         f = self.eye_rgbd()
         f["cam_pos"][2] -= self.ground()              # heights above what it stands on
         cut = []   # blobs cut off by the image edge: no size or label, but they show where a big object is
-        dets = detect(f["rgb"], f["depth"], f["cam_pos"], f["cam_mat"], f["fovy"], cut)
+        by_floor = self.eye_ranging == "floor"
+        if by_floor:
+            dets = detect_by_floor(f["rgb"], f["cam_pos"], f["cam_mat"], f["fovy"])
+        else:
+            dets = detect(f["rgb"], f["depth"], f["cam_pos"], f["cam_mat"], f["fovy"], cut)
         b = self.behavior
         if isinstance(b, PushObject):
             mine = [c for c in cut if c["color"] == b.oid.rsplit("_", 1)[-1] and c["range_m"] < 0.35]
@@ -2146,15 +2419,19 @@ class SimCore:
             u, v = W / 2 + fl * c[0] / -c[2], H / 2 - fl * c[1] / -c[2]
             if not (5 <= u < W - 5 and 5 <= v < H - 5):
                 return False
+            if by_floor:                             # no depth image: hidden if the distance sensor found something before it
+                a = f["cam_pos"][:2]
+                return not any(np.hypot(*(a + t * (np.array(p[:2]) - a) - q)) < 0.08 for t in np.linspace(0.2, 0.85, 10) for q in solid)
             return f["depth"][int(v), int(u)] > -c[2] - 0.05
         with self.lock:
+            solid = self.map.points(least=1) if by_floor else ()
             self.memory.update(dets, f["t"], in_view)
         return dets
 
     def _perception_worker(self, hz=4.0):
         while True:
             time.sleep(1.0 / hz)
-            if self.perception_mode == "eye" and not self.paused:
+            if self.perception_mode == "eye" and self.auto_perceive and not self.paused:
                 try:
                     self.perceive()
                 except Exception as e:  # noqa: BLE001
@@ -2180,6 +2457,7 @@ class SimCore:
                 if view == "eye_rgbd":
                     with self.lock:
                         mujoco.mj_copyData(rdata, self.model, self.data)
+                        pose = self._believer()
                     mujoco.mj_forward(self.model, rdata)
                     for key, depth in (((w, h, "rgb"), False), ((w, h, "depth"), True)):
                         if key not in renderers:
@@ -2192,7 +2470,7 @@ class SimCore:
                     for key in ((w, h, "rgb"), (w, h, "depth")):
                         renderers[key].update_scene(rdata, camera=cid)
                     box["rgb"], box["depth"] = renderers[(w, h, "rgb")].render(), renderers[(w, h, "depth")].render()
-                    box["cam_pos"], box["cam_mat"] = rdata.cam_xpos[cid].copy(), rdata.cam_xmat[cid].reshape(3, 3).copy()
+                    box["cam_pos"], box["cam_mat"] = pose(rdata.cam_xpos[cid].copy(), rdata.cam_xmat[cid].reshape(3, 3).copy())
                     box["fovy"], box["t"] = float(self.model.cam_fovy[cid]), float(rdata.time)
                     done.set()
                     continue

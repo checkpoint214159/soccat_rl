@@ -87,9 +87,15 @@ def handle(be, ex: PlaygroundExecutor, utterance: str, log=print) -> dict:
         kinds = {"cube", "ball", "box", "block"} & words
         known = " ".join(o["id"] for o in st["objects"])
         if any(c not in known for c in colours) or (kinds and not st["objects"]):
-            log("  (looking around first: I have not seen that yet)")
-            ex._call("POST", "/agent_note", {"text": "looking around first"})
-            ex._call("POST", "/look_around", {"turns": 1.0, "wait": True, "timeout": 40}, timeout=60)
+            missing = [c for c in sorted(colours) if c not in known]
+            kind = next((k for k in ("cube", "ball") if k in kinds), None) if len(colours) < 2 else None
+            log("  (searching first: I have not seen that yet)")
+            ex._call("POST", "/agent_note", {"text": "searching for it first"})
+            if missing or kind:
+                ex._call("POST", "/find", {"color": missing[0] if missing else None, "kind": kind, "approach": False, "wait": True,
+                                           "timeout": 300}, timeout=320)
+            else:                                # "the box" may be any of several kinds
+                ex._call("POST", "/look_around", {"turns": 1.0, "wait": True, "timeout": 40}, timeout=60)
             st = ex.state()
     scene = scene_summary(st)
     ids = [o["id"] for o in st["objects"]]
