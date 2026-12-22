@@ -11,6 +11,7 @@ sys.path.insert(0, str(ROOT / "playground"))
 from navigate import KEEP_OFF, Field, ObstacleMap, SeenFloor  # noqa: E402
 from policies import PolicyRegistry  # noqa: E402
 from sim import SimCore, WalkTo  # noqa: E402
+from steer import Steerer, filled, predict  # noqa: E402
 
 
 def wall(x0, y0, x1, y1):
@@ -72,6 +73,39 @@ def test_seen_floor_stops_at_a_wall():
     s.mark(w, (0, 0), 0.0)
     assert s.new_from(w, (0, 0))[0] < 0.02 < s.new_from(w, (0, 0))[9]      # ahead is done, behind is not
     assert s.gain(w, (0, 0)) < before and s.gain(w, (1.2, 0)) > 0.2       # behind the wall is not either
+
+def test_reweighting_needs_the_length_of_the_way_not_the_crow_flies():
+    """A long wall between robot and target: with the distance map the commands lead round its end, with the straight line into it."""
+    points, start, goal = wall(-1.0, 0.0, 1.0, 0.0), (0.4, 0.4, 0.0), (0.4, -0.4)
+    f = Field(start, [(-2, -1), (2, 1)], points, margin=0.1)
+    limits = {"vx": (-0.15, 0.25), "vy": (-0.1, 0.1), "wz": (-0.85, 0.85)}
+    ends = {}
+    for name, togo in (("way", filled(Field(goal, [(-2, -1), (2, 1)], points, margin=0.1).cost)),
+                       ("straight", np.hypot(f.xy[..., 0] - goal[0], f.xy[..., 1] - goal[1]))):
+        s, pose, vel = Steerer(0), np.array(start), np.zeros(3)
+        for _ in range(150):
+            to = goal
+            if name == "way":                                       # p is around what a path follower would do, as in sim.py
+                g = Field(pose, [(-2, -1), (2, 1)], points, margin=0.1)
+                to = goal if g.open_line(pose, goal) else g.aim(g.way(goal))
+            b = math.atan2(to[1] - pose[1], to[0] - pose[0]) - pose[2]
+            b = (b + math.pi) % (2 * math.pi) - math.pi
+            u = s.command(pose, vel, np.array([0.15 * (abs(b) < 0.7), 0, np.clip(1.8 * b, -0.7, 0.7)]), limits, f, togo)
+            pose, vel = predict(pose, vel, np.asarray(u)[None, None])[0, 0], np.array([u[0] * 0.95, u[1] * 0.5, u[2]])
+        ends[name] = math.dist(pose[:2], goal)
+    assert ends["way"] < 0.25 < 0.4 < ends["straight"]
+
+
+def test_no_command_over_an_edge():
+    f = Field((0, 0), [(1, 0)], [], margin=0.5, edge=lambda x, y: 0.2 - x)
+    togo = np.hypot(f.xy[..., 0] - 1.0, f.xy[..., 1])                 # the target lures it over the edge at x = 0.2
+    s, pose, vel = Steerer(0), np.zeros(3), np.zeros(3)
+    limits = {"vx": (-0.15, 0.25), "vy": (-0.1, 0.1), "wz": (-0.85, 0.85)}
+    for _ in range(60):
+        u = s.command(pose, vel, np.array([0.2, 0, 0]), limits, f, togo, f.edge)
+        u = np.zeros(3) if u is None else u
+        pose, vel = predict(pose, vel, np.asarray(u)[None, None])[0, 0], np.asarray(u) * [0.95, 0.5, 0.95]
+    assert pose[0] < 0.12
 
 
 @pytest.fixture(scope="module")

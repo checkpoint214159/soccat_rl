@@ -25,7 +25,9 @@ import numpy as np
 
 from greeter import PEOPLE, GreeterMixin, add_people, see_people, set_person
 from ledge import FOV, LOOK_DOWN, NOISE, RANGE, SENSOR, ZONES, LedgeGuard
+from makers_lab import lab as makers_lab
 from navigate import CELL, KEEP_OFF, Field, ObstacleMap, SeenFloor
+from steer import Steerer, filled
 from perception import ObjectMemory, detect, detect_by_floor
 from policies import PolicyRegistry, Signals, mirror_tables
 
@@ -147,10 +149,13 @@ class WalkTo(Behavior):
 
     REPLAN_S, GIVE_UP_S = 0.5, 12.0
 
-    def __init__(self, kind, params, target_fn, heading=None, tol=0.05, speed=0.2, timeout=60.0, avoid=True, goal=None):
+    def __init__(self, kind, params, target_fn, heading=None, tol=0.05, speed=0.2, timeout=60.0, avoid=True, goal=None, steer=None):
         super().__init__(kind, params, timeout)
         self.target_fn, self.heading, self.tol, self.speed = target_fn, heading, tol, speed
         self.arrived, self.avoid, self.goal = False, avoid, goal
+        # steer: None = follow the planned way; "way" / "straight" = reweight commands around that (steer.py), by the length of
+        # the planned way still to go, or by the distance as the crow flies (only there to compare with)
+        self.steer, self.steerer, self.togo, self.t_steer, self.last = steer, Steerer(), None, -1e9, np.zeros(3, np.float32)
         self.way, self.field, self.t_plan, self.t_check, self.stuck = None, None, -1e9, -1e9, None
 
     def _around(self, sim, x, y, tx, ty):
@@ -159,7 +164,11 @@ class WalkTo(Behavior):
         gx, gy, stop, r, oid = self.goal() if self.goal else (tx, ty, 0.0, 0.0, None)
         if now - self.t_plan >= self.REPLAN_S or now < self.t_plan:
             points, discs = sim.obstacles([(gx, gy, r + 0.07)] if r else (), skip=oid)
-            self.t_plan, self.field = now, Field((x, y), [(gx, gy)], points, discs)
+            self.t_plan, self.field = now, sim.field((x, y), [(gx, gy)], points, discs)
+            if self.steer == "way":
+                self.togo = filled(sim.field((gx, gy), [(x, y)], points, discs).cost)
+            elif self.steer:
+                self.togo = np.hypot(self.field.xy[..., 0] - gx, self.field.xy[..., 1] - gy)
             self.way = None if self.field.open_line((x, y), (tx, ty)) else self.field.way((gx, gy), stop)
             self.straight = self.field.open_line((x, y), (tx, ty))
         if self.straight:
@@ -184,6 +193,15 @@ class WalkTo(Behavior):
                 e = wrap(math.atan2(ty - y, tx - x) - yaw)
                 return np.array([0, 0, np.clip(2.0 * e, -0.6, 0.6) if abs(e) > 0.2 else 0.0], np.float32)
             self.stuck = None
+            if self.steer and math.hypot(tx - x, ty - y) > 0.25:
+                if now - self.t_steer >= 0.2 or now < self.t_steer:
+                    self.t_steer = now
+                    follow = self._pass(sim, (tx, ty) if self.steer == "straight" else via, x, y, yaw)
+                    u = self.steerer.command((x, y, yaw), sim.speed_now(), follow, sim.policy_limits(), self.field, self.togo, self.field.edge)
+                    if u is None:                                # nothing safe: turn on the spot towards the way
+                        u = [0, 0, math.copysign(0.5, wrap(math.atan2(via[1] - y, via[0] - x) - yaw))]
+                    self.last = np.array(u, np.float32)
+                return self.last
             if via != (tx, ty):
                 return self._pass(sim, via, x, y, yaw)
         dx, dy = tx - x, ty - y
@@ -310,7 +328,7 @@ class Find(Behavior):
     def _next_place(self, sim, points, x, y):
         solid, discs = sim.obstacles()
         r = self.radius
-        f = Field((x, y), [self.home - r, self.home + r], solid, discs, margin=0.1)
+        f = Field((x, y), [self.home - r, self.home + r], solid, discs, margin=0.1, edge=sim.lab_edge if sim.lab else None)
         best, best_score = None, 0.0
         step = 8                                             # every 40 cm
         for i in range(step // 2, f.shape[0], step):
@@ -849,8 +867,8 @@ class GetUpRoutines:
 class SimCore:
     def __init__(self, registry: PolicyRegistry, policy: str | None = None, plastic_gears=False,
                  vin=7.4, mass_kg=None, seed=0, robot: str = DEFAULT_ROBOT,
-                 firm_floor: bool = False, servo: str = "xl330", servo_kp: float | None = None):
-        self.servo, self.servo_kp = servo, servo_kp
+                 firm_floor: bool = False, lab: bool = False, servo: str = "xl330", servo_kp: float | None = None):
+        self.servo, self.servo_kp, self.lab = servo, servo_kp, lab      # lab: the Makers Lab tables stand around the origin
         self.registry = registry
         self.spec = get_spec(robot)
         # servo gears: the model's training default (v1.4 metal hips/knees, v1.5 all plastic) unless forced
@@ -965,6 +983,8 @@ class SimCore:
                 sb.add_geom(name=f"step{i}", type=mujoco.mjtGeom.mjGEOM_BOX, pos=[0, 0, i * STEP_H - 0.1],
                             size=[STEPS_HALF - (i - 1) * STEP_RUN, STEP_WIDTH / 2, 0.1],
                             rgba=[0.55 + 0.1 * i, 0.5 + 0.1 * i, 0.4 + 0.1 * i, 1.0], contype=15, conaffinity=15, condim=3)
+            if self.lab:
+                makers_lab.add_lab(spec)
             for i in range(WALLS):                      # to walk around and to look behind
                 b = wb.add_body(name=f"wall{i}", mocap=True, pos=[-40.0 - i, 20.0, -2.0])
                 b.add_geom(name=f"wall{i}", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.5, WALL_THICK / 2, WALL_H / 2], pos=[0, 0, WALL_H / 2],
@@ -1092,7 +1112,40 @@ class SimCore:
         c, s = math.cos(syaw), math.sin(syaw)
         return c * (x - sx) + s * (y - sy), -s * (x - sx) + c * (y - sy), wrap(yaw - syaw)
 
+    @property
+    def table_h(self) -> float:
+        return makers_lab.TABLE_H if self.lab else TABLE_H
+
+    @staticmethod
+    def lab_edge(x, y):
+        """How far inside the edge of the lab's tabletop (a long hexagon) a point is; negative outside."""
+        half = sum(makers_lab.LONG if i % 2 == 0 else makers_lab.SHORT for i in range(makers_lab.TABLES_PER_SIDE)) / 2
+        cut, deep = makers_lab.CUT, makers_lab.DEPTH
+        return np.minimum(deep - np.abs(y), ((half - np.abs(x)) * deep - np.abs(y) * cut) / math.hypot(deep, cut))
+
+    def lab_divider(self) -> np.ndarray:
+        """The cable bar between the two halves, as obstacle points: like the tabletop, it is taken as known, it never moves."""
+        (n, w, _), (xc, yc) = makers_lab.BAR, makers_lab.CLUSTER
+        y = yc - makers_lab.BAR_GAP - w / 2
+        return np.array([[xc + a, y + b] for a in np.linspace(-n / 2, n / 2, 51) for b in (-w / 2, 0.0, w / 2)])
+
+    def field(self, start, around, points, discs) -> Field:
+        """A map of ways (navigate.py), with what is known of the place."""
+        if not self.lab:
+            return Field(start, around, points, discs)
+        return Field(start, [(-3.1, -0.7), (3.1, 0.7)], np.vstack([np.reshape(points, (-1, 2)), self.lab_divider()]), discs, 0.1, self.lab_edge)
+
+    def speed_now(self) -> tuple:
+        """Velocity in the robot's frame (forward, left, turn); on a robot this comes from its odometry."""
+        R, v = self.data.xmat[self.trunk].reshape(3, 3), self.data.qvel
+        yaw = yaw_of(R)
+        return (math.cos(yaw) * v[0] + math.sin(yaw) * v[1], -math.sin(yaw) * v[0] + math.cos(yaw) * v[1], float(v[5]))
+
     def on_table(self, x=None, y=None) -> bool:
+        if self.lab:
+            here = x is None
+            x, y = self.true_xy_yaw()[:2] if here else (x, y)
+            return bool(self.lab_edge(x, y) > 0 and (not here or self.data.time <= 0 or self.data.xpos[self.trunk][2] > self.table_h))
         if self.table is None:
             return False
         x, y = self.robot_xy_yaw()[:2] if x is None else (x, y)
@@ -1101,7 +1154,7 @@ class SimCore:
 
     def ground(self) -> float:
         """Height of what the robot stands on, under its trunk."""
-        return TABLE_H * self.on_table() + self.step_height()
+        return self.table_h * self.on_table() + self.step_height()
 
     def step_height(self) -> float:
         """How far up the steps the robot is (0 = beside them)."""
@@ -1252,6 +1305,12 @@ class SimCore:
             return
         why = self.guard.check(x, y, yaw, float(self.cmd[0]), float(self.cmd[1]))
         why = why or (self._step_seen if self._step_seen == "edge" else None)
+        if why == "unseen" and self.lab:                # not seen yet, but known: the tabletop is on its map
+            v = math.hypot(*self.cmd[:2])
+            c, n = math.cos(yaw), math.sin(yaw)
+            dx, dy = (c * self.cmd[0] - n * self.cmd[1]) / v, (n * self.cmd[0] + c * self.cmd[1]) / v
+            if self.lab_edge(x + 0.17 * dx, y + 0.17 * dy) > 0.03:
+                why = None
         if why not in ("edge", "unseen"):
             self._blocked = None
             return
@@ -1895,7 +1954,7 @@ class SimCore:
             self.cmd_source = "stop"
         return {"stopped": True}
 
-    def walk_to(self, x, y, heading_deg=None, frame="world", tolerance=0.05, speed=0.2, avoid=True) -> dict:
+    def walk_to(self, x, y, heading_deg=None, frame="world", tolerance=0.05, speed=0.2, avoid=True, steer=None) -> dict:
         """avoid: go around what is in the way (else in a straight line, whatever stands there)."""
         with self.lock:
             rx, ry, yaw = self.robot_xy_yaw()
@@ -1908,7 +1967,7 @@ class SimCore:
         h = None if heading_deg is None else math.radians(heading_deg)
         params = {"x": round(x, 3), "y": round(y, 3), "heading_deg": heading_deg}
         return self._start(WalkTo("walk_to", params, lambda: (x, y), h, tolerance, speed,
-                                  timeout=(30.0 if avoid else 15.0) + dist / 0.05, avoid=avoid))
+                                  timeout=(30.0 if avoid else 15.0) + dist / 0.05, avoid=avoid, steer=steer))
 
     def approach(self, oid, standoff=0.12, speed=0.2, avoid=True) -> WalkTo:
         """The walk up to an object, ending `standoff` m short of it and facing it."""
@@ -2124,7 +2183,7 @@ class SimCore:
             q = self.stand_qpos.copy()
             q[0], q[1], q[2] = x, y, q[2] + 0.005
             d.xpos[self.trunk][:2] = x, y
-            q[2] += self.ground()
+            q[2] += self.table_h * self.on_table(x, y) if self.lab else self.ground()
             q[3:7] = [math.cos(yaw / 2), 0, 0, math.sin(yaw / 2)]
             d.qpos[:self.nq_robot] = q
             d.qvel[:self.nv_robot] = 0
@@ -2237,7 +2296,7 @@ class SimCore:
                 c, s = math.cos(yaw), math.sin(yaw)
                 x, y = rx + c * x - s * y, ry + s * x + c * y
             half = OBJECT_KINDS[kind]["half"]
-            z = TABLE_H * self.on_table(x, y) + (half + 0.002 if z is None else max(z, half))
+            z = self.table_h * self.on_table(x, y) + (half + 0.002 if z is None else max(z, half))
             qa, da = slot["qadr"], slot["dadr"]
             self.data.qpos[qa:qa + 7] = [x, y, z, 1, 0, 0, 0]
             self.data.qvel[da:da + 6] = 0
@@ -2267,7 +2326,7 @@ class SimCore:
             slot = self._slot(oid)
             half = OBJECT_KINDS[slot["kind"]]["half"]
             qa, da = slot["qadr"], slot["dadr"]
-            self.data.qpos[qa:qa + 7] = [x, y, TABLE_H * self.on_table(x, y) + half + 0.002 if z is None else z, 1, 0, 0, 0]
+            self.data.qpos[qa:qa + 7] = [x, y, self.table_h * self.on_table(x, y) + half + 0.002 if z is None else z, 1, 0, 0, 0]
             self.data.qvel[da:da + 6] = 0
             return self._obj_info(slot)
 

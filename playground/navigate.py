@@ -24,6 +24,7 @@ CELL = 0.05
 LOW, HIGH = 0.035, 0.35            # m above the floor: lower is floor or a small step, higher it walks under
 SURE = 3                           # a cell counts from two hits on (each +2, seen through: -1)
 KEEP_OFF, SHY = 0.13, 0.25         # m from the trunk's centre: never nearer than this; rather not nearer than this
+EDGE_OFF = 0.19                    # m from the trunk's centre to an edge it knows of (the ledge guard stops at 0.17)
 LOOK_AHEAD = 0.6                   # m: how far along the way it aims at most
 FORGET_S = 120.0                   # what was not seen again for this long may be gone
 
@@ -94,9 +95,10 @@ class ObstacleMap:
 
 
 class Field:
-    """Ways from `start` over a window of floor that holds everything in `around`, past `points` and `discs` (x, y, radius)."""
+    """Ways from `start` over a window of floor that holds everything in `around`, past `points` and `discs` (x, y, radius).
+    edge: f(x, y) -> how far inside the edge of a table that is; it keeps EDGE_OFF from that."""
 
-    def __init__(self, start, around, points, discs=(), margin=1.5):
+    def __init__(self, start, around, points, discs=(), margin=1.5, edge=None):
         xy = np.vstack([np.asarray(around, float).reshape(-1, 2), np.asarray(start, float)[None, :2]])
         self.lo = np.floor((xy.min(0) - margin) / CELL) * CELL
         self.shape = tuple(np.ceil((xy.max(0) + margin - self.lo) / CELL).astype(int) + 1)
@@ -110,6 +112,9 @@ class Field:
         self.clear = ndimage.distance_transform_edt(~occ) * CELL if occ.any() else np.full(self.shape, 9.0)
         for x, y, r in discs:
             self.clear = np.minimum(self.clear, np.maximum(np.hypot(gx - x, gy - y) - r, 0.0))
+        self.clear_things, self.edge = self.clear, None if edge is None else edge(gx, gy)
+        if edge is not None:
+            self.clear = np.clip(np.minimum(self.clear, self.edge - EDGE_OFF + KEEP_OFF), 0.0, None)
         self.start = np.asarray(start, float)[:2]
         self.cost, self.prev = self._solve()
 
