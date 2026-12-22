@@ -34,7 +34,8 @@ def main():
     ap.add_argument("--mass-kg", type=float, default=None, help="scale the robot to this weight (e.g. 1.15 = hat)")
     ap.add_argument("--soft-floor", action="store_true",
                     help="MuJoCo's default foam-like contacts instead of the firm ones (half the physics cost)")
-    ap.add_argument("--vin", type=float, default=7.4)
+    ap.add_argument("--vin", type=float, default=7.4,
+                    help="servo supply (V): 7.4 is what the current policies were trained around, 5 what the robot's hub gives")
     ap.add_argument("--port", type=int, default=8080, help="viewer port")
     ap.add_argument("--api-port", type=int, default=8765)
     args = ap.parse_args()

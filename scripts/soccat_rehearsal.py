@@ -74,7 +74,7 @@ def main():
     ap.add_argument("--plastic-gears", action="store_true",
                     help="all-plastic XL330 (default: the gears the model's tasks train with)")
     ap.add_argument("--kp-fw", type=float, default=None, help="XL330 P gain (default: the model's, v1.4 200 / v1.5 400)")
-    ap.add_argument("--vin", type=float, default=7.4, help="battery voltage (training draws 6.5-8.2 V)")
+    ap.add_argument("--vin", type=float, default=7.4, help="servo supply (V); the robot's is 5, policies up to 2026-12-22 trained at 6.5-8.2")
     ap.add_argument("--no-delay", action="store_true", help="drop the 15-30 ms BAM command delay (NOT as trained)")
     ap.add_argument("--mass-kg", type=float, default=None, help="scale every body's mass/inertia to this total")
     ap.add_argument("--seed", type=int, default=0)

@@ -18,6 +18,9 @@ on it unchanged apart from the robot:
   - Plastic gears on all 16 joints, whatever MICRODUCK_PLASTIC_GEARS says. SoCCat uses stock XL330-M288-T,
     whose gears are engineering plastic (e-manual); microduck's metal-gear XL330s are a modified part.
     At P gain 400 v1.5 still holds STAND on plastic gears (6.6-8.9 deg lean at 6.5-7.4 V).
+  - Supply 5 V (SOCCAT_V15_VIN_RANGE); policies up to 2026-12-22 were trained at microduck's 6.5-8.2 V. The P gain
+    sets a share of the supply, so 5 V also makes the servos softer: without a policy, P gain 400 then leans 22 deg at
+    STAND or falls, 590 (the same stiffness as 400 at 7.4 V) leans 6-7 deg (CPU, noslip, 10 s).
 - Initial state: the v1.5 STAND keyframe. Legs as v1.4 / microduck HOME, arms at 0 (v1.5's rest pose, vs
   v1.4's 10 deg roll out), tail straight.
 """
@@ -37,6 +40,11 @@ SOCCAT_V15_DIR: Path = Path(os.path.dirname(__file__)) / "soccat_v15"
 SOCCAT_V15_XML: Path = SOCCAT_V15_DIR / "robot_soccat.xml"
 SOCCAT_V15_MASS_KG = 0.9416  # mj_getTotalmass of robot_soccat.xml (tail, infill and 1.2 mm shells included)
 SOCCAT_V15_KP_FW = 400.0
+# Servo supply: 5 V from a regulated power hub (microduck: straight from a 2S battery, 6.5-8.2 V). ROBOTIS rates the
+# XL330-M288-T at 3.7-6.0 V, 5.0 V recommended. The range is +-5 % regulator tolerance (assumed: the hub is not chosen
+# yet); the load-dependent sag comes on top, down to the floor.
+SOCCAT_V15_VIN_RANGE = (4.75, 5.25)
+SOCCAT_V15_VIN_MIN = 4.5
 
 
 def get_soccat_v15_spec() -> mujoco.MjSpec:
@@ -71,7 +79,8 @@ SOCCAT_V15_WALK_COLLISION = CollisionCfg(
     friction={_FEET: (1.0,), _TAIL: (0.5,)},  # cable / plug dragging on the floor
 )
 
-_V15_BAM_KWARGS = {**_BAM_ACTUATOR_KWARGS, "kp_fw": SOCCAT_V15_KP_FW, "per_joint_motors": ()}  # all plastic
+_V15_BAM_KWARGS = {**_BAM_ACTUATOR_KWARGS, "kp_fw": SOCCAT_V15_KP_FW, "per_joint_motors": (),  # all plastic
+                   "vin_range": SOCCAT_V15_VIN_RANGE, "vin_min": SOCCAT_V15_VIN_MIN}
 soccat_v15_actuators = FrictionDRBamActuatorCfg(**_V15_BAM_KWARGS)
 
 SOCCAT_V15_WALK_ROBOT_CFG = EntityCfg(

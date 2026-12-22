@@ -184,3 +184,29 @@ def test_plastic_gears_flag_uses_xl330_everywhere(ip):
     for key, p in ctrl.model.get_parameters().items():
         ref = bam_model.get_parameters()[key].value
         assert np.allclose(np.asarray(p.value, dtype=float), ref), key
+
+
+@pytest.mark.parametrize("vin, floor", [(7.4, 6.0), (6.5, 6.0), (5.0, 4.5)])
+def test_low_supply_is_not_raised_to_the_floor(ip, vin, floor):
+    """A 5 V supply runs at 5 V minus its sag, not at microduck's 6 V floor."""
+    _, data, ctrl, _ = ip.load_mujoco_with_bam(
+        str(REPO / ip.MICRODUCK_XML), ip.load_bam_model(ip.BAM_KP_FW, vin, ip.BAM_MAX_CURRENT), 0.005, 0.1,
+        ip.BAM_VIN_MIN)
+    assert ctrl.vin_min == pytest.approx(floor)
+    act, seen = ctrl.model.actuator, []
+    compute = act.compute_control
+    act.compute_control = lambda *a, **k: (seen.append(act.vin), compute(*a, **k))[1]
+    ctrl.reset(data.qpos)
+    ctrl.update()
+    ctrl._prev_motor_torque[:] = 10.0      # far more load than the robot can make: the sag ends at the floor
+    ctrl.update()
+    assert seen == pytest.approx([vin, floor])
+
+
+def test_soccat_v15_trains_at_5_v():
+    from mjlab_microduck.robot.microduck_constants import actuators as duck
+    from mjlab_microduck.robot.soccat_v15_constants import SOCCAT_V15_GROUND_ROBOT_CFG, SOCCAT_V15_WALK_ROBOT_CFG
+    for cfg in (SOCCAT_V15_WALK_ROBOT_CFG, SOCCAT_V15_GROUND_ROBOT_CFG):
+        a = cfg.articulation.actuators[0]
+        assert a.vin_range[0] < 5.0 < a.vin_range[1] <= 6.0 and a.vin_min < a.vin_range[0]
+    assert duck.vin_range == (6.5, 8.2) and duck.vin_min == 6.0

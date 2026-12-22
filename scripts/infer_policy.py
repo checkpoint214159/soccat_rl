@@ -41,6 +41,7 @@ BAM_KP_FW = 200.0                 # microduck's preserved firmware stiffness
 BAM_VIN_RANGE = (6.5, 8.2)        # per-env battery voltage DR in training
 BAM_VIN_DROP_GAIN_RANGE = (0.0, 0.2)  # load-dependent sag V_drop = gain * sum|tau|
 BAM_VIN_MIN = 6.0                 # floor on effective voltage after sag
+BAM_VIN_MAX_SAG = 0.5             # a supply below 6.5 V sags at most this far, instead of being held up at the floor
 BAM_MAX_CURRENT = None            # no extra (phase-current) limiter on top of the servo models
 # Command delay of the BAM actuator in training (mjlab ActuatorCfg delay_min_lag /
 # delay_max_lag), in PHYSICS steps (5 ms): each step the position target reaching
@@ -108,6 +109,8 @@ def load_mujoco_with_bam(xml_path: str, bam_model, timestep: float, vin_drop_gai
     Joints matching BAM_PER_JOINT_MOTORS get their own servo model, as
     FrictionDRBamActuator does in warp (mjlab_microduck.bam_servos): the
     controller's model then holds per-joint parameter arrays.
+    vin_min is lowered to the supply minus BAM_VIN_MAX_SAG where that is less: the floor
+    limits the sag, so a 5 V supply must not be raised to microduck's 6 V floor.
     Returns (model, data, bam_ctrl, actuator_names); bam_ctrl.model is the
     (possibly per-joint) BAM model actually driving the joints.
     """
@@ -130,6 +133,8 @@ def load_mujoco_with_bam(xml_path: str, bam_model, timestep: float, vin_drop_gai
         default_model=bam_model,
     )
     vin = bam_model.actuator.vin
+    if vin_min is not None:
+        vin_min = min(vin_min, vin - BAM_VIN_MAX_SAG)
     force_limit = max(vin * m.kt.value / m.R.value for m in joint_models)
     carrier.actuator.kp = bam_model.actuator.kp
     carrier.actuator.vin = vin
@@ -1331,8 +1336,8 @@ def main():
                         help="Use the XML MuJoCo position actuators instead of the BAM M6 "
                              "voltage/friction model the policies are trained against.")
     parser.add_argument("--vin", type=float, default=7.4,
-                        help="BAM battery voltage [V]. Training samples per-env in "
-                             f"{BAM_VIN_RANGE}; 7.4 = nominal 2S LiPo.")
+                        help="BAM supply voltage [V]. Microduck's training samples per-env in "
+                             f"{BAM_VIN_RANGE}; 7.4 = nominal 2S LiPo. SoCCat's servos get 5 V.")
     parser.add_argument("--vin-drop-gain", type=float, default=0.1,
                         help="BAM load-dependent voltage sag gain [V/Nm], V = vin - gain*sum|tau|. "
                              f"Training samples per-env in {BAM_VIN_DROP_GAIN_RANGE}. 0 disables.")
