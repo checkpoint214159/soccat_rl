@@ -26,6 +26,7 @@ import numpy as np
 from greeter import PEOPLE, GreeterMixin, add_people, see_people, set_person
 from ledge import FOV, LOOK_DOWN, NOISE, RANGE, SENSOR, ZONES, LedgeGuard
 from makers_lab import lab as makers_lab
+from localize import Localizer
 from navigate import CELL, KEEP_OFF, Field, ObstacleMap, SeenFloor
 from steer import Steerer, filled, gain_at
 from perception import ObjectMemory, detect, detect_by_floor
@@ -922,6 +923,7 @@ class SimCore:
         self.eye_ranging, self.auto_perceive = "depth", True
         self.map = ObstacleMap()                       # what the distance sensor found standing around (navigate.py)
         self.walls: list[tuple] = []                   # (x, y, yaw, length) of the walls that are out
+        self.localizer: Localizer | None = None        # corrects it by the map of the lab's tables, see localize
         self.odometry: dict | None = None              # errors of the robot's own sense of place, see set_odometry
         self._sense_rng = np.random.default_rng(seed + 1)
         self.mic = {"mode": "off", "hold_until": 0.0, "status": "voice off (needs agent.py --voice)"}
@@ -1078,7 +1080,18 @@ class SimCore:
 
     def robot_xy_yaw(self):
         """Where the robot thinks it is: the simulator's exact pose, or with set_odometry() one that drifts."""
+        if self.localizer is not None:
+            return tuple(self.localizer.pose)
         return self.true_xy_yaw() if self.odometry is None else tuple(self.odometry["now"])
+
+    def localize(self, start=None, seed=0):
+        """On the lab's tables: correct the drift by the map of them (localize.py), from a roughly known start."""
+        fixed = {g[1]: g[2] for g in makers_lab._items() if g[1].startswith("station")}
+        at = np.array([c[:2] for c in fixed.values()])
+        (a, b, _), u = makers_lab.STATION, np.linspace(-0.5, 0.5, 5)
+        rim = np.array([[a * s, b * t] for s in u for t in u if max(abs(s), abs(t)) == 0.5])
+        self.localizer = Localizer(start or self.robot_xy_yaw(), self.lab_edge, np.vstack([self.lab_divider(), (at[:, None] + rim).reshape(-1, 2)]),
+                                   at, seed)
 
     def set_odometry(self, distance=0.92, turn=1.02, drift_deg_s=0.05) -> None:
         """Let the robot's sense of place drift as counting steps and a gyro would: it notices `distance` of the way it goes,
@@ -1094,6 +1107,10 @@ class SimCore:
         x0, y0, yaw0 = o["true"]
         dx, dy, a = x - x0, y - y0, o["now"][2] - yaw0
         o["true"] = (x, y, yaw)
+        if self.localizer is not None:
+            c, s = math.cos(yaw0), math.sin(yaw0)
+            self.localizer.moved(o["distance"] * (c * dx + s * dy), o["distance"] * (-s * dx + c * dy),
+                                 o["turn"] * wrap(yaw - yaw0) + o["drift"] * CONTROL_DT)
         o["now"][0] += o["distance"] * (math.cos(a) * dx - math.sin(a) * dy)
         o["now"][1] += o["distance"] * (math.sin(a) * dx + math.cos(a) * dy)
         o["now"][2] = wrap(o["now"][2] + o["turn"] * wrap(yaw - yaw0) + o["drift"] * CONTROL_DT)
@@ -1102,7 +1119,7 @@ class SimCore:
         """-> f(pos, mat): a sensor's pose in the world, moved to where the robot thinks it is now."""
         if self.odometry is None:
             return lambda pos, mat: (pos, mat)
-        (x, y, yaw), (bx, by, byaw) = self.odometry["true"], self.odometry["now"]
+        (x, y, yaw), (bx, by, byaw) = self.odometry["true"], self.robot_xy_yaw()
         c, s = math.cos(byaw - yaw), math.sin(byaw - yaw)
         R = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]])
         return lambda pos, mat: (R @ (pos - [x, y, 0]) + [bx, by, 0], R @ mat)
@@ -1252,6 +1269,10 @@ class SimCore:
             return frame["dist"]
         self.guard.look(pos, mat, (x, y, self.ground()), cast)
         r = frame["dist"] * (1 + NOISE * self._sense_rng.standard_normal(len(frame["dist"])))
+        if self.localizer is not None and not self.fallen:
+            c, s = math.cos(yaw), math.sin(yaw)
+            back = np.array([[c, s, 0], [-s, c, 0], [0, 0, 1.0]])               # into the robot's own frame
+            self.localizer.distances(back @ (pos - [x, y, self.ground()]), frame["dirs"] @ back.T, r, RANGE)
         if not self.fallen and self.data.xmat[self.trunk][8] > 0.9:
             self.map.look(pos, frame["dirs"], r, self.ground(), now, (x, y), RANGE)
 
@@ -2201,6 +2222,7 @@ class SimCore:
             self.map.clear()
             if self.odometry is not None:
                 self.odometry.update(now=[x, y, yaw], true=(x, y, yaw))
+            self.localizer = None
             self._guard_t, self._blocked, self._step_until, self._step_seen, self._look_t0 = -1.0, None, -1.0, None, -1e9
             if self.behavior is not None:
                 self.behavior.finish("cancelled", "robot reset")

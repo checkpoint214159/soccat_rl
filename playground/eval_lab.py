@@ -5,8 +5,10 @@
     uv run playground/eval_lab.py --steer straight    # reweight commands by the straight-line distance to go (steer.py)
     uv run playground/eval_lab.py --steer way         # reweight commands by the length of the planned way to go
 
-The tabletop's outline and the divider are given; everything else on it only the distance sensor finds. Where the station is comes
-from a stand-in detector: a first guess 12 cm off, then sightings with 2 deg, 10 % and 20 % missed (assumed, not measured).
+The tabletop, the divider and the stations are on a map; the things lying about only the distance sensor finds. --place: how it
+knows where it is on that map: "exact"; "drift" = by counting steps and turns alone, which are up to 15 % and 4 % off; "map" = that,
+corrected by what it sees (localize.py), with a stand-in for a station detector: 2 deg, 10 % of the distance, 20 % missed. The start
+is known to about 5 cm and 5 deg. All these errors are assumed, not measured.
 5 things per layout, 3 of them near the way it would take on an empty table, always with a way left.
 Arrived: within 12 cm of the spot in front of the station. Touching: any contact with a station, the divider or a thing."""
 
@@ -58,32 +60,25 @@ def layout(sim, rng):
             return start, name, spot, things
 
 
-class Detector:
-    """Stands in for a station detector on the head camera."""
-
-    def __init__(self, sim, name, rng):
-        self.sim, self.rng, self.geom = sim, rng, sim.model.geom(name).id
-        self.at = sim.data.geom_xpos[self.geom].copy()
-        a = rng.uniform(-math.pi, math.pi)
-        self.guess, self.sure, self.seen = self.at[:2] + 0.12 * np.array([math.cos(a), math.sin(a)]), 0.12, 0
-
-    def look(self):
-        m, d = self.sim.model, self.sim.data
-        cid, hit = m.camera("eye").id, np.zeros(1, np.int32)
-        pos, R = d.cam_xpos[cid], d.cam_xmat[cid].reshape(3, 3)
-        v = self.at + [0, 0, 0.04] - pos
+def sightings(sim, rng):
+    """Stands in for a station detector on the head camera: [(bearing, distance)] from the robot's centre, not which one it is."""
+    m, d, out, hit = sim.model, sim.data, [], np.zeros(1, np.int32)
+    cid = m.camera("eye").id
+    pos, R = d.cam_xpos[cid], d.cam_xmat[cid].reshape(3, 3)
+    x, y, yaw = sim.true_xy_yaw()
+    for g in range(m.ngeom):
+        if not m.geom(g).name.startswith("station"):
+            continue
+        at = d.geom_xpos[g]
+        v = at + [0, 0, 0.04] - pos
         dist, c = float(np.linalg.norm(v)), R.T @ v
-        if c[2] > -0.05 or dist > 2.0 or abs(math.atan2(c[0], -c[2])) > 0.72 or abs(math.atan2(c[1], -c[2])) > 0.58 or self.rng.random() < 0.2:
-            return
+        if c[2] > -0.05 or dist > 2.0 or abs(math.atan2(c[0], -c[2])) > 0.72 or abs(math.atan2(c[1], -c[2])) > 0.58 or rng.random() < 0.2:
+            continue
         mujoco.mj_ray(m, d, pos, v / dist, None, 1, m.body("head_pitch").id, hit)
-        if hit[0] != self.geom:
-            return
-        r = math.hypot(v[0], v[1]) * (1 + 0.10 * self.rng.standard_normal())
-        b = math.atan2(v[1], v[0]) + math.radians(2) * self.rng.standard_normal()
-        s = 0.02 + 0.10 * r
-        k = self.sure ** 2 / (self.sure ** 2 + s ** 2)
-        self.guess = (1 - k) * self.guess + k * (pos[:2] + r * np.array([math.cos(b), math.sin(b)]))
-        self.sure, self.seen = max(0.02, math.sqrt(1 - k) * self.sure), self.seen + 1
+        if hit[0] == g:
+            b = math.atan2(at[1] - y, at[0] - x) - yaw + math.radians(2) * rng.standard_normal()
+            out.append(((b + math.pi) % (2 * math.pi) - math.pi, math.hypot(at[0] - x, at[1] - y) * (1 + 0.10 * rng.standard_normal())))
+    return out
 
 
 def main():
@@ -91,6 +86,7 @@ def main():
     ap.add_argument("--steer", choices=["none", "straight", "way"], default="way")
     ap.add_argument("--layouts", type=int, default=24)
     ap.add_argument("--first", type=int, default=0)
+    ap.add_argument("--place", choices=["exact", "drift", "map"], default="exact")
     ap.add_argument("--trace", type=Path, help="write the robot's states here (.npz), for a video")
     ap.add_argument("--vin", type=float, default=5.0, help="servo supply, V; the robot has a regulated 5 V (the walker was trained at 6.5-8.2)")
     a = ap.parse_args()
@@ -111,27 +107,41 @@ def main():
             others[m.geom(f"obj_{kind}_{color}").id] = True
         for _ in range(25):
             s.step()
-        eye, out = Detector(s, name, rng), 1 if name[8] == "l" else -1
-        s._start(WalkTo("walk_to", {"station": name}, lambda: (float(eye.guess[0]), float(eye.guess[1]) + out * SPOT), -out * math.pi / 2,
+        out = 1 if name[8] == "l" else -1
+        s.set_odometry(None)
+        s.localizer = None
+        if a.place != "exact":
+            s.set_odometry(float(rng.uniform(0.85, 1.15)), float(rng.uniform(0.96, 1.04)), float(rng.uniform(-0.15, 0.15)))
+            off = rng.standard_normal(3) * [0.05, 0.05, math.radians(5)]
+            guess = [float(v) for v in np.array(s.true_xy_yaw()) + off]
+            s.odometry["now"] = guess
+            if a.place == "map":
+                s.localize(tuple(guess), seed=k)
+            s.map.clear()
+            s.guard.reset()
+        s._start(WalkTo("walk_to", {"station": name}, lambda: spot, -out * math.pi / 2,
                         0.05, 0.2, timeout=80.0, steer=None if a.steer == "none" else a.steer))
         n = touched = stops = 0
+        lost = []
         held, t0 = False, time.time()
         while s.behavior is not None and not s.fallen:
             if n % 12 == 0:
-                eye.look()
+                if s.localizer is not None:
+                    s.localizer.sightings(sightings(s, rng))
             s.step()
             n += 1
             c = d.contact.geom[:d.ncon]
             touched += bool(((robot[c[:, 0]] & others[c[:, 1]]) | (robot[c[:, 1]] & others[c[:, 0]])).any())
             stops += s._blocked is not None and not held
             held = s._blocked is not None
+            lost.append(math.dist(s.robot_xy_yaw()[:2], s.true_xy_yaw()[:2]))
             if a.trace and n % 5 == 0:
                 trace.append(d.qpos.copy())
         x, y, _ = s.true_xy_yaw()
         b = s.last_behavior
         row = {"layout": k, "arrived": bool(math.dist((x, y), spot) < 0.12 and not s.fallen), "left_m": round(math.dist((x, y), spot), 2),
                "said": b.status, "why": b.message, "fell": s.fallen, "off_table": not s.on_table(), "touch_s": round(touched * 0.02, 1),
-               "edge_stops": stops, "sightings": eye.seen, "time_s": round(n * 0.02, 1), "took_s": round(time.time() - t0, 1)}
+               "edge_stops": stops, "off_mean_m": round(float(np.mean(lost)), 3), "off_max_m": round(max(lost), 3), "off_end_m": round(lost[-1], 3), "time_s": round(n * 0.02, 1), "took_s": round(time.time() - t0, 1)}
         rows.append(row)
         print(json.dumps(row), flush=True)
     if a.trace:
