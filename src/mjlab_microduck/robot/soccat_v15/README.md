@@ -58,6 +58,8 @@ Replaces the v1.0 package (903 g, 14 joints).
   - Model mass: 1046.8 g → 941.6 g, tail included. CoM 136.7 mm above the floor at STAND, centred over the paws.
   - BAM at P gain 400 now stands with a 6.6–8.9° lean on all-plastic gears (4.7–5.9° with microduck's metal-gear
     hip pitches and knees).
+- Training gain (2026-12-22): 590 at the 5 V supply (`SOCCAT_V15_KP_FW`), as stiff as 400 at 7.4 V. The XML and the tools that
+  run the policies trained before that stay at 400. The real robot must run the gain its policy was trained with.
 - Servos (2026-12-13): XML kp 1.1 = XL330-M288-T Position P Gain 400, the factory default (ROBOTIS e-manual:
   address 84, range 0–16383). The manual rates the servo at 3.7–6.0 V, 0.52 N·m stall at 5 V.
   - The plain MuJoCo position servo has none of the XL330 gearbox's load-dependent friction: with only the 0.0048 N·m

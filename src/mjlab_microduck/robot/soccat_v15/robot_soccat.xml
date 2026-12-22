@@ -6,7 +6,7 @@
     <default class="soccat">
       <geom contype="0" conaffinity="0" group="2" density="1270"/>
       <!-- XL330 values from microduck joints_properties.xml (chosen_actuator); kp 1.1 = XL330 Position P Gain 400
-           (factory default, e-manual; microduck runs 200 = kp 0.55). Training uses the BAM model with kp_fw 400. -->
+           (factory default, e-manual; microduck runs 200 = kp 0.55). Training sets its own BAM gain (SOCCAT_V15_KP_FW). -->
       <joint damping="0.053" frictionloss="0.025" armature="0.0018" solreffriction="-50000 -200" solimpfriction="0.99 0.9999 0.001 0.5 2"/>
       <position kp="1.1" kv="0.0" forcerange="-0.96 0.96" ctrlrange="-10.0 10.0"/>
       <default class="servo">

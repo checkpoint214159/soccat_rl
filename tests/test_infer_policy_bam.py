@@ -203,6 +203,16 @@ def test_low_supply_is_not_raised_to_the_floor(ip, vin, floor):
     assert seen == pytest.approx([vin, floor])
 
 
+def test_soccat_v15_gain_keeps_the_stiffness_todays_walkers_trained_with():
+    """Training: 590 at 5 V = 400 at 7.4 V. The tools that run today's walkers (trained at 400) keep 400."""
+    from mjlab_microduck.robot.soccat_v15_constants import SOCCAT_V15_GROUND_ROBOT_CFG, SOCCAT_V15_WALK_ROBOT_CFG
+    from mjlab_microduck.robot.specs import get_spec
+    for cfg in (SOCCAT_V15_WALK_ROBOT_CFG, SOCCAT_V15_GROUND_ROBOT_CFG):
+        a = cfg.articulation.actuators[0]
+        assert a.kp_fw * sum(a.vin_range) / 2 == pytest.approx(400 * 7.4, rel=0.01)
+    assert get_spec("soccat@v1.5").kp_fw == 400.0
+
+
 def test_soccat_v15_trains_at_5_v():
     from mjlab_microduck.robot.microduck_constants import actuators as duck
     from mjlab_microduck.robot.soccat_v15_constants import SOCCAT_V15_GROUND_ROBOT_CFG, SOCCAT_V15_WALK_ROBOT_CFG

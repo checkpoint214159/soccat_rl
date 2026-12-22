@@ -12,9 +12,9 @@ on it unchanged apart from the robot:
 - Collision for walking: the two sole boxes and the tail. The tail lies on the floor at STAND, so it has to
   touch the floor. Every other geom, including the per-part `*_collision` hulls the model also carries for
   falls and viewing, is disabled, as for v1.4 and microduck's robot_walk.xml.
-- Actuators: microduck's BAM XL330 model at firmware Position P Gain 400. That is the XL330-M288-T factory
-  default (ROBOTIS e-manual: address 84, range 0..16383). Microduck runs 200, and at 200 v1.5 cannot hold
-  STAND.
+- Actuators: microduck's BAM XL330 model at firmware Position P Gain 590 (SOCCAT_V15_KP_FW; ROBOTIS e-manual:
+  address 84, range 0..16383). Policies up to 2026-12-22 were trained at 400, the XL330-M288-T factory default.
+  Microduck runs 200, and at 200 v1.5 cannot hold STAND.
   - Plastic gears on all 16 joints, whatever MICRODUCK_PLASTIC_GEARS says. SoCCat uses stock XL330-M288-T,
     whose gears are engineering plastic (e-manual); microduck's metal-gear XL330s are a modified part.
     At P gain 400 v1.5 still holds STAND on plastic gears (6.6-8.9 deg lean at 6.5-7.4 V).
@@ -39,7 +39,13 @@ from mjlab_microduck.robot.microduck_constants import _BAM_ACTUATOR_KWARGS
 SOCCAT_V15_DIR: Path = Path(os.path.dirname(__file__)) / "soccat_v15"
 SOCCAT_V15_XML: Path = SOCCAT_V15_DIR / "robot_soccat.xml"
 SOCCAT_V15_MASS_KG = 0.9416  # mj_getTotalmass of robot_soccat.xml (tail, infill and 1.2 mm shells included)
-SOCCAT_V15_KP_FW = 400.0
+# Servo P gain the V15 tasks train with. 590 at the 5 V supply below is as stiff as 400 at 7.4 V (the P gain sets a
+# share of the supply voltage). THE REAL ROBOT MUST RUN THE SAME P GAIN AS THE POLICY IT RUNS: the policies trained up to
+# 2026-12-22 need 400, policies trained with this config need 590.
+# The simulator tools and the robot's policy pack do not read this value. They take one gain per robot model from the
+# MJCF (specs.py kp_fw, 400), which is right for today's policies only: pass --kp-fw 590 --vin 5 to
+# scripts/infer_policy.py for a policy trained with this config, and give it its own gain in the pack before the robot runs it.
+SOCCAT_V15_KP_FW = 590.0
 # Servo supply: 5 V from a regulated power hub (microduck: straight from a 2S battery, 6.5-8.2 V). ROBOTIS rates the
 # XL330-M288-T at 3.7-6.0 V, 5.0 V recommended. The range is +-5 % regulator tolerance (assumed: the hub is not chosen
 # yet); the load-dependent sag comes on top, down to the floor.

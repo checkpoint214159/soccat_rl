@@ -130,7 +130,7 @@ def build_robot_xml() -> str:
     w('    <default class="soccat">')
     w(f'      <geom contype="0" conaffinity="0" group="2" density="{MASS["print_density"]}"/>')
     w('      <!-- XL330 values from microduck joints_properties.xml (chosen_actuator); kp 1.1 = XL330 Position P Gain 400')
-    w('           (factory default, e-manual; microduck runs 200 = kp 0.55). Training uses the BAM model with kp_fw 400. -->')
+    w('           (factory default, e-manual; microduck runs 200 = kp 0.55). Training sets its own BAM gain (SOCCAT_V15_KP_FW). -->')
     # Plain MuJoCo position servos (viewer, --no-bam) have none of the XL330 gearbox's load-dependent friction, and
     # with only BAM's 0.0048 N·m base friction v1.5 sags ~21 deg at STAND. frictionloss 0.025 N·m with BAM's stiff
     # friction constraint (bam.mjlab _STIFF_SOLREF/SOLIMP_FRICTION) and noslip (view_soccat.xml) holds STAND at
