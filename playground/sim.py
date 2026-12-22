@@ -27,7 +27,7 @@ from greeter import PEOPLE, GreeterMixin, add_people, see_people, set_person
 from ledge import FOV, LOOK_DOWN, NOISE, RANGE, SENSOR, ZONES, LedgeGuard
 from makers_lab import lab as makers_lab
 from navigate import CELL, KEEP_OFF, Field, ObstacleMap, SeenFloor
-from steer import Steerer, filled
+from steer import Steerer, filled, gain_at
 from perception import ObjectMemory, detect, detect_by_floor
 from policies import PolicyRegistry, Signals, mirror_tables
 
@@ -41,6 +41,7 @@ DEFAULT_ROBOT = "soccat@v1.5"   # --robot soccat@v1.4 for the older model and it
 PHYS_DT, DECIMATION = 0.005, 4
 CONTROL_DT = PHYS_DT * DECIMATION
 VIN_SAG = 0.1   # V per Nm of summed joint torque: mid-range of the training battery sag (0-0.2)
+VIN_FLOOR = 1.0   # V below the supply that the sag may take it, where the training's 6 V floor would lie above that
 PUSHER_RADIUS = 0.03
 PUSHER_PARK = np.array([0.0, 0.0, -1.0])  # below the floor = disabled
 UPPER_JOINTS = ("neck_yaw", "head_pitch", "left_shoulder_pitch", "left_shoulder_roll",
@@ -155,7 +156,7 @@ class WalkTo(Behavior):
         self.arrived, self.avoid, self.goal = False, avoid, goal
         # steer: None = follow the planned way; "way" / "straight" = reweight commands around that (steer.py), by the length of
         # the planned way still to go, or by the distance as the crow flies (only there to compare with)
-        self.steer, self.steerer, self.togo, self.t_steer, self.last = steer, Steerer(), None, -1e9, np.zeros(3, np.float32)
+        self.steer, self.steerer, self.togo, self.t_steer, self.last = steer, None, None, -1e9, np.zeros(3, np.float32)
         self.way, self.field, self.t_plan, self.t_check, self.stuck = None, None, -1e9, -1e9, None
 
     def _around(self, sim, x, y, tx, ty):
@@ -196,6 +197,7 @@ class WalkTo(Behavior):
             if self.steer and math.hypot(tx - x, ty - y) > 0.25:
                 if now - self.t_steer >= 0.2 or now < self.t_steer:
                     self.t_steer = now
+                    self.steerer = self.steerer or Steerer(gain=gain_at(sim.vin))
                     follow = self._pass(sim, (tx, ty) if self.steer == "straight" else via, x, y, yaw)
                     u = self.steerer.command((x, y, yaw), sim.speed_now(), follow, sim.policy_limits(), self.field, self.togo, self.field.edge)
                     if u is None:                                # nothing safe: turn on the spot towards the way
@@ -868,7 +870,7 @@ class SimCore:
     def __init__(self, registry: PolicyRegistry, policy: str | None = None, plastic_gears=False,
                  vin=7.4, mass_kg=None, seed=0, robot: str = DEFAULT_ROBOT,
                  firm_floor: bool = False, lab: bool = False, servo: str = "xl330", servo_kp: float | None = None):
-        self.servo, self.servo_kp, self.lab = servo, servo_kp, lab      # lab: the Makers Lab tables stand around the origin
+        self.servo, self.servo_kp, self.lab, self.vin = servo, servo_kp, lab, vin      # lab: the Makers Lab tables stand around the origin
         self.registry = registry
         self.spec = get_spec(robot)
         # servo gears: the model's training default (v1.4 metal hips/knees, v1.5 all plastic) unless forced
@@ -1013,7 +1015,7 @@ class SimCore:
         self.servo_kp, self.servo_stall = float(bam_model.actuator.kp), servos.stall(bam_model)
         self.servo_stiffness = servos.stiffness(bam_model)
         self.model, self.data, self.bam, _ = ip.load_mujoco_with_bam(
-            str(SCENE), bam_model, PHYS_DT / self.substeps, VIN_SAG, ip.BAM_VIN_MIN,
+            str(SCENE), bam_model, PHYS_DT / self.substeps, VIN_SAG, min(ip.BAM_VIN_MIN, vin - VIN_FLOOR),
             per_joint_motors=() if plastic else ip.BAM_PER_JOINT_MOTORS, edit_spec=edit)
         m = self.model
         if self.substeps > 1:

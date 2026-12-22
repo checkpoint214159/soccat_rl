@@ -92,8 +92,9 @@ def main():
     ap.add_argument("--layouts", type=int, default=24)
     ap.add_argument("--first", type=int, default=0)
     ap.add_argument("--trace", type=Path, help="write the robot's states here (.npz), for a video")
+    ap.add_argument("--vin", type=float, default=5.0, help="servo supply, V; the robot has a regulated 5 V (the walker was trained at 6.5-8.2)")
     a = ap.parse_args()
-    s = SimCore(PolicyRegistry(HERE / "policies_v15.json"), seed=1, firm_floor=True, lab=True)
+    s = SimCore(PolicyRegistry(HERE / "policies_v15.json"), seed=1, firm_floor=True, lab=True, vin=a.vin)
     s.auto_perceive = s.auto_getup = s.greet = False
     s.perception_mode = "eye"                    # no list of objects from the simulator
     m, d = s.model, s.data

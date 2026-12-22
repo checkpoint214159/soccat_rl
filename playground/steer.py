@@ -25,7 +25,13 @@ HIT, NEAR = 5.0, 0.25                          # cost of touching something, and
 FACE = 0.15                                     # m of way that facing backwards at the end is worth
 # what the walker makes of a command (measured in the playground, v1.5 main model): shares of the asked speeds, slower while
 # turning, and a first-order lag. It has no gait below SLOWEST: what is asked for is either nothing or at least that
-GAIN, TURN_SLOWS, SLOWEST, LAG_S = np.array([0.95, 0.5, 0.95]), 0.45, 0.11, 0.3
+GAIN, TURN_SLOWS, SLOWEST, LAG_S = np.array([0.95, 0.5, 0.95]), 0.45, 0.11, 0.3      # servos at 7.4 V
+GAIN_5V = np.array([0.72, 0.3, 0.77])                                               # at 5 V; sidesteps alone do not work at all
+
+
+def gain_at(vin):
+    """The shares at a servo supply of vin volts, in between or beyond the two that were measured."""
+    return GAIN_5V + (GAIN - GAIN_5V) * (np.clip(vin, 4.5, 8.4) - 5.0) / 2.4
 
 
 def walkable(u):
@@ -35,13 +41,13 @@ def walkable(u):
     return np.concatenate([u[..., :2] * k, u[..., 2:]], -1)
 
 
-def predict(pose, vel, u):
+def predict(pose, vel, u, gain=GAIN):
     """pose (x, y, yaw), present velocity in the robot's frame, commands (samples, steps, 3) -> poses (samples, steps, 3)."""
     v = np.repeat(np.asarray(vel, float)[None], len(u), 0)
     p = np.repeat(np.asarray(pose, float)[None], len(u), 0)
     out, a = np.empty(u.shape), 1 - math.exp(-DT / LAG_S)
     for k in range(u.shape[1]):
-        want = u[:, k] * GAIN
+        want = u[:, k] * gain
         want[:, 0] *= 1 - TURN_SLOWS * np.abs(u[:, k, 2])
         v = v + a * (want - v)
         yaw = p[:, 2] + 0.5 * DT * v[:, 2]
@@ -61,8 +67,8 @@ def filled(cost):
 
 
 class Steerer:
-    def __init__(self, seed=0):
-        self.rng = np.random.default_rng(seed)
+    def __init__(self, seed=0, gain=GAIN):
+        self.gain, self.rng = gain, np.random.default_rng(seed)
 
     def command(self, pose, vel, follow, limits, field, togo, edge=None):
         """follow: the path follower's command, the middle of p. field: navigate.Field (clearances); togo: V on its cells;
@@ -76,7 +82,7 @@ class Steerer:
         u[SAMPLES // 5 * 4:, :, :2] = 0
         u[0] = follow
         u = walkable(u)
-        p = predict(pose, vel, u)
+        p = predict(pose, vel, u, self.gain)
         at = ((p[..., :2] - field.lo) / CELL - 0.5).transpose(2, 0, 1)
 
         def read(grid):
