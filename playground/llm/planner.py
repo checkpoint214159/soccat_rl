@@ -154,7 +154,7 @@ come"""
 
 # Short prompt for fine-tuned planners (train_sft.py trains with exactly this).
 SFT_SYSTEM = ("You control a small walking cat robot. Reply only with commands, one per line: move DIR M | turn DIR D | "
-              "go OBJ | push OBJ M | face OBJ | come | say TEXT | stop.")
+              "go OBJ | push OBJ [M] | kick BALL | chase BALL | face OBJ | come | sit | stand | wave | climb | say TEXT | stop.")
 
 
 def user_message(scene: str, command: str, previous: str | None = None) -> str:

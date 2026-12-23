@@ -20,10 +20,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from skills import parse, scene_summary  # noqa: E402
+from skills import check_plan, is_ball, parse, scene_summary  # noqa: E402
 
-KINDS = {"cube": ["cube", "block", "box"], "small_cube": ["small cube", "little cube", "small block", "tiny cube"],
-         "big_box": ["big box", "large box", "big cube", "large crate"], "ball": ["ball", "sphere"]}
+KINDS = {"cube": ["cube", "block"], "small_cube": ["small cube", "little cube", "small block", "tiny cube"],
+         "big_box": ["big box", "large box", "big cube"], "ball": ["ball", "sphere", "small ball"],
+         "big_ball": ["big ball", "large ball", "beach ball"], "crate": ["crate"], "big_crate": ["big crate", "large crate"]}
+STEPS_NEAR = {"distance_to_edge_m": 0.5, "robot_on_them": False}
 COLORS = ["red", "blue", "green", "yellow", "purple", "orange"]
 
 
@@ -45,12 +47,28 @@ def rand_scene(rng):
     return objs, person
 
 
-def state_of(objs, person):
+def rand_extra(rng):
+    """Steps nearby (or under the robot) and sitting, sometimes."""
+    ex = {}
+    if rng.random() < 0.25:
+        on = rng.random() < 0.3
+        r, b = rng.uniform(0.6, 2.0), math.radians(rng.uniform(-60, 60))
+        ex["steps"] = {"distance_to_edge_m": 0 if on else round(r - 0.8, 2) if r > 0.9 else 0.3, "robot_on_them": on,
+                       "relative_to_robot": {"forward_m": round(r * math.cos(b), 2), "left_m": round(r * math.sin(b), 2)}}
+    if rng.random() < 0.1:
+        ex["posture"] = "sit"
+    return ex
+
+
+def state_of(objs, person, extra=None):
     st = {"objects": [{"id": i, "relative_to_robot": {"forward_m": f, "left_m": l, "distance_m": math.hypot(f, l)}}
                       for i, f, l in objs]}
     if person:
         st["camera"] = {"camera_relative_to_robot": {"forward_m": person[0], "left_m": person[1],
                                                       "distance_m": math.hypot(*person)}}
+    extra = extra or {}
+    st["steps"] = extra.get("steps")
+    st["robot"] = {"posture": extra.get("posture", "stand")}
     return st
 
 
@@ -178,8 +196,13 @@ def i_push(rng, objs, person):
         return None
     ph, o = p
     r = rng.random()
+    if r < 0.2:
+        return rng.choice(["push {o}", "shove {o}", "give {o} a push", "push {o} along"]).format(o=ph), [f"push {o}"]
+    if r < 0.3:
+        return rng.choice(["keep pushing {o}", "push {o} until I say stop", "keep shoving {o}", "push {o} and don't stop",
+                           "carry on pushing {o}"]).format(o=ph), [f"push {o}"]
     if r < 0.35:
-        return rng.choice(["push {o}", "kick {o}", "shove {o}", "bump {o}"]).format(o=ph), [f"push {o} 0.2"]
+        return rng.choice(["bump {o}", "tap {o}"]).format(o=ph), [f"push {o} 0.2"]
     if r < 0.55:
         return rng.choice(["push {o} {b}", "nudge {o} {b}", "push {o} {b} forward"]).format(
             o=ph, b=rng.choice(A_BIT)), [f"push {o} 0.2"]
@@ -212,9 +235,16 @@ def i_say(rng, objs, person):
     return rng.choice([f"say {text}", f'say "{text}"', f"tell me {text}"]), [f"say {text}"]
 
 
+def name_of(oid):
+    """'big_ball_red' -> 'big red ball'."""
+    kind, color = oid.rsplit("_", 1)
+    w = kind.split("_")
+    return " ".join([*w[:-1], color, w[-1]])
+
+
 def i_describe(rng, objs, person):
     if objs:
-        items = [f"a {o[0].rsplit('_', 1)[1]} {o[0].rsplit('_', 1)[0].replace('_', ' ')}" for o in objs]
+        items = [f"a {name_of(o[0])}" for o in objs]
         text = "I see " + (", ".join(items[:-1]) + " and " + items[-1] if len(items) > 1 else items[0])
     else:
         text = "I don't see any objects"
@@ -227,24 +257,130 @@ def i_stop(rng, objs, person):
                        "don't move", "hold on", "stay"]), ["stop"]
 
 
+def _balls(objs):
+    return [o for o in objs if is_ball(o[0])]
+
+
+def i_kick(rng, objs, person):
+    p = pick_obj(rng, objs)
+    if not p:
+        return None
+    ph, o = p
+    t = rng.choice(["kick {o}", "give {o} a kick", "boot {o}", "kick {o} away", "shoot {o}", "kick {o} hard"]).format(o=ph)
+    return t, [f"kick {o}"] if is_ball(o) else [f"push {o} 0.3"]
+
+
+def i_chase(rng, objs, person):
+    balls = _balls(objs)
+    if not balls:
+        return None
+    o = rng.choice(balls)[0]
+    ph = obj_phrase(rng, o, objs)
+    if rng.random() < 0.25:            # no ball named: the nearest
+        o = min(balls, key=lambda b: math.hypot(b[1], b[2]))[0]
+        return rng.choice(["let's play football", "play football with me", "go play with the ball", "fetch!",
+                           "play soccer", "chase a ball", "go chase the ball"]), [f"chase {o}"] if len(balls) > 0 else None
+    return rng.choice(["chase {o}", "go chase {o}", "run after {o}", "play with {o}", "fetch {o}", "dribble {o}",
+                       "keep kicking {o}", "go after {o}"]).format(o=ph), [f"chase {o}"]
+
+
+def i_sit(rng, objs, person):
+    return rng.choice(["sit", "sit down", "crouch", "crouch down", "have a seat", "take a seat", "get down low", "squat",
+                       "sit please", "rest for a bit"]), ["sit"]
+
+
+def i_stand(rng, objs, person):
+    return rng.choice(["stand up", "get up", "stand", "rise", "up you get", "on your feet"]), ["stand"]
+
+
+def i_wave(rng, objs, person):
+    return rng.choice(["wave", "wave hello", "wave at me", "wave your paw", "give me a wave", "wave goodbye",
+                       "say hi with your paw"]), ["wave"]
+
+
+def i_steps(rng, objs, person, extra):
+    st = extra.get("steps")
+    if not st:
+        if rng.random() < 0.5:         # "take N steps": short moves, not climbing
+            n = rng.choice([1, 2, 3, 4, 5])
+            w = {1: "one step", 2: "two steps", 3: "three steps", 4: "four steps", 5: "five steps"}[n]
+            d = rng.choice([("forward", n * 0.1, 0), ("back", -n * 0.1, 0), ("to the left", 0, n * 0.1),
+                            ("to the right", 0, -n * 0.1)])
+            return f"take {w} {d[0]}", [f"move {g(round(d[1], 2))} {g(round(d[2], 2))}"]
+        return None
+    if st["robot_on_them"]:
+        return rng.choice(["go down", "come down", "get down from there", "climb down", "go down the steps",
+                           "get off the platform", "down please"]), ["climb"]
+    return rng.choice(["climb the stairs", "go up the steps", "climb up", "get on the platform", "climb the steps",
+                       "go up the stairs", "walk up the steps"]), ["climb"]
+
+
+def i_question(rng, objs, person):
+    r = rng.random()
+    kinds = {}
+    for o in objs:
+        kinds.setdefault(o[0].rsplit("_", 1)[0], []).append(o[0].rsplit("_", 1)[1])
+    if r < 0.35:
+        k = rng.choice(list(KINDS))
+        noun = KINDS[k][0]
+        have = kinds.get(k, [])
+        q = rng.choice([f"is there a {noun}?", f"do you see a {noun}?", f"can you see a {noun}?", f"any {noun}s around?"])
+        a = (f"Yes, I see a {have[0]} {noun}." if len(have) == 1 else f"Yes, I see {len(have)} {noun}s.") if have else \
+            f"No, I don't see a {noun}."
+        return q, [f"say {a}"]
+    if r < 0.55:
+        k = rng.choice(list(KINDS))
+        noun = KINDS[k][0]
+        n = len(kinds.get(k, []))
+        return rng.choice([f"how many {noun}s are there?", f"count the {noun}s"]), [f"say I count {n} {noun}{'s' if n != 1 else ''}."]
+    if r < 0.7:
+        return rng.choice(["where am I?", "where is the person?", "can you see me?"]), \
+            [f"say {'Yes, I can see you.' if person else 'I cannot see you.'}"]
+    q, a = rng.choice([("who made you?", "A team of students built me."), ("what are you?", "I am a little cat robot."),
+                       ("good job", "Thank you!"), ("well done", "Thanks!"), ("how are you?", "I am fine, thank you."),
+                       ("what's your name?", "I am SoCCat."), ("are you a cat?", "Yes, a robot cat. Meow!"),
+                       ("tell me a joke", "Why did the cat sit on the computer? To keep an eye on the mouse!"),
+                       ("thank you", "You're welcome!")])
+    return q, [f"say {a}"]
+
+
+def i_cant(rng, objs, person):
+    thing = obj_phrase(rng, rng.choice(objs)[0], objs) if objs else "the ball"
+    return rng.choice([f"pick up {thing}", f"carry {thing}", f"bring me {thing}", "jump", "jump over the box", "fly",
+                       "open the door", "make me a coffee", "swim", "climb the wall", f"throw {thing}", "do a backflip",
+                       "grab it", "fetch me a drink"]), [rng.choice(["say I can't do that.", "say Sorry, I can't do that.",
+                                                                     "say I have no hands, so I can't do that."])]
+
+
 INTENTS = [(i_move, 4), (i_turn, 3), (i_go, 4), (i_push, 3), (i_face, 2), (i_come, 2), (i_say, 1),
-           (i_describe, 1), (i_stop, 1)]
+           (i_describe, 1), (i_stop, 1), (i_kick, 1.5), (i_chase, 1.5), (i_sit, 1.2), (i_stand, 0.8), (i_wave, 0.8),
+           (i_steps, 2.0), (i_question, 1.5), (i_cant, 0.8)]
+SOLO = {i_describe, i_question, i_cant, i_stop}       # these are whole answers, never part of a chain
 JOIN = [" and ", " then ", ", then ", " and then ", ". then ", ", after that "]
 
 
 def sample(rng):
     objs, person = rand_scene(rng)
+    if rng.random() < 0.2 and not _balls(objs):       # more balls than the old layouts had: kick and chase need them
+        oid = f"{rng.choice(['ball', 'big_ball'])}_{rng.choice(COLORS)}"
+        r, b = rng.uniform(0.3, 1.5), math.radians(rng.uniform(-90, 90))
+        if oid not in {o[0] for o in objs}:
+            objs.append([oid, round(r * math.cos(b), 2), round(r * math.sin(b), 2)])
+    extra = rand_extra(rng)
     k = rng.choices([1, 2, 3], weights=[6, 3, 1])[0]
     phrases, prog = [], []
     fns, w = zip(*INTENTS)
     tries = 0
     while len(phrases) < k and tries < 20:
         tries += 1
-        r = rng.choices(fns, weights=w)[0](rng, objs, person)
-        if r is None or (r[1] == ["stop"] and phrases):
+        fn = rng.choices(fns, weights=w)[0]
+        r = fn(rng, objs, person, extra) if fn is i_steps else fn(rng, objs, person)
+        if r is None or r[1] is None or ((fn in SOLO) and phrases):
             continue
         phrases.append(r[0])
         prog += r[1]
+        if fn in SOLO or (fn is i_chase and len(phrases) == k):
+            break
     cmd = phrases[0]
     for p in phrases[1:]:
         cmd += rng.choice(JOIN) + p
@@ -254,7 +390,24 @@ def sample(rng):
         cmd = cmd[0].upper() + cmd[1:]
     if rng.random() < 0.2:
         cmd += rng.choice([".", "!", " please", "?"])
-    return {"cmd": cmd, "objects": objs, "person": person, "program": "\n".join(prog)}
+    return {"cmd": cmd, "objects": objs, "person": person, "program": "\n".join(prog), **extra}
+
+
+def follow_up(rng, s):
+    """A second command that leans on the first ("it", "again"); the first goes in Previous, as agent.py keeps it."""
+    lines = s["program"].split("\n")
+    objs = [ln.split()[1] for ln in lines if ln.split()[0] in ("go", "push", "kick", "face", "chase") and len(ln.split()) > 1]
+    prev = f"{s['cmd']} -> " + " | ".join(lines)
+    r = rng.random()
+    if r < 0.4 and len(lines) <= 2:
+        cmd, prog = rng.choice(["again", "do that again", "one more time", "again please", "repeat that"]), s["program"]
+    elif objs:
+        o = objs[-1]
+        cmd, prog = rng.choice([(f"now push it", f"push {o}"), ("push it a bit", f"push {o} 0.2"), ("look at it", f"face {o}"),
+                                ("go to it", f"go {o}"), ("kick it", f"kick {o}" if is_ball(o) else f"push {o} 0.3")])
+    else:
+        return None
+    return {**s, "cmd": cmd, "program": prog, "previous": prev}
 
 
 def main():
@@ -264,17 +417,19 @@ def main():
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     rng = random.Random(a.seed)
-    held = {json.loads(l)["cmd"].lower().strip(" .!?") for l in open(HERE / "commands.jsonl") if l.strip()}
+    held = {json.loads(l)["cmd"].lower().strip(" .!?") for f in HERE.glob("commands*.jsonl") for l in open(f) if l.strip()}
     n, dropped = 0, 0
     with open(a.out, "w") as f:
         while n < a.n:
             s = sample(rng)
+            if rng.random() < 0.08:
+                s = follow_up(rng, s) or s
             if s["cmd"].lower().strip(" .!?") in held:
                 dropped += 1
                 continue
-            s["scene"] = scene_summary(state_of(s["objects"], s["person"]))
-            ids = [o[0] for o in s["objects"]]   # programs in the word form the model writes
-            s["program"] = "\n".join(str(st) for st in parse(s["program"], ids))
+            s["scene"] = scene_summary(state_of(s["objects"], s["person"], s))
+            ids = [o[0] for o in sorted(s["objects"], key=lambda o: math.hypot(o[1], o[2]))]   # word form, as the model writes
+            s["program"] = "\n".join(str(st) for st in check_plan(s["cmd"], parse(s["program"], ids), ids))
             f.write(json.dumps(s) + "\n")
             n += 1
     print(f"wrote {n} examples to {a.out} (dropped {dropped} that matched eval commands)")
