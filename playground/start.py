@@ -55,7 +55,7 @@ def parse(argv: list[str]) -> Plan:
     ap.add_argument("--free-play", action="store_true", help="start in free play (needs --listen)")
     ap.add_argument("--mimic-python", type=Path, default=None, help="Python with MediaPipe for the camera program")
     ap.add_argument("--planner", type=Path, default=None, metavar="GGUF",
-                    help="a fine-tuned planner (hf_sft_job.py output) instead of the default model; implies --listen")
+                    help="another language model file (default: the fine-tuned planner v2 if present); implies --listen")
     a, rest = ap.parse_known_args(argv)
     if a.copy and a.camera is None:
         ap.error("--copy needs --camera")

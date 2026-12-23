@@ -5,7 +5,8 @@ Loop: utterance -> scene summary from state -> small LLM plans a skills program 
 parse -> execute step by step on the playground API -> report. Utterances come from the viewer's
 "Talk to the robot" box (--listen) or from the terminal.
 
-Default model: Qwen3.5-2B Q4_0 on llama.cpp (the chosen on-board candidate). If no llama-server is
+Default model: the fine-tuned planner (planner-2b-v2-Q4_0.gguf, Qwen3.5-2B) on llama.cpp if it is in the models
+folder, else the untuned Qwen3.5-2B Q4_0 (--base forces that). If no llama-server is
 answering at --server, the agent starts one itself from --gguf with 4 threads (the board has 4 cores).
 
     python3 playground/llm/agent.py --listen
@@ -111,7 +112,11 @@ def handle(be, ex: PlaygroundExecutor, utterance: str, log=print) -> dict:
 
 
 LLM_DIR = Path(os.environ.get("SOCCAT_LLM_DIR", Path(__file__).resolve().parents[4] / "llm"))
-DEFAULT_GGUF = LLM_DIR / "models" / "Qwen3.5-2B-Q4_0.gguf"
+BASE_GGUF = LLM_DIR / "models" / "Qwen3.5-2B-Q4_0.gguf"
+# The fine-tuned planner (hf_sft_job.py; private repo MicroSoCCat/soccat-planner-2b-v2) is the default when it is
+# there; without it, the base model with the long prompt.
+TUNED_GGUF = LLM_DIR / "models" / "planner-2b-v2-Q4_0.gguf"
+DEFAULT_GGUF = TUNED_GGUF if TUNED_GGUF.exists() else BASE_GGUF
 LLAMA_SERVER = LLM_DIR / "llama.cpp" / "build" / "bin" / "llama-server"
 
 
@@ -163,7 +168,9 @@ def ensure_server(url: str, gguf: Path, threads: int = 4, cpu: bool = False) -> 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", help="use transformers with this HF id / local checkpoint instead of llama.cpp")
-    ap.add_argument("--sft", action="store_true", help="model is fine-tuned: use the short prompt")
+    ap.add_argument("--sft", action="store_true", help="model is fine-tuned: use the short prompt "
+                    "(automatic for a planner-*.gguf)")
+    ap.add_argument("--base", action="store_true", help="use the untuned Qwen3.5-2B with the long prompt")
     ap.add_argument("--server", default="http://127.0.0.1:8081", help="llama-server URL")
     ap.add_argument("--gguf", type=Path, default=DEFAULT_GGUF, help="model to start llama-server with if none is running")
     ap.add_argument("--threads", type=int, default=4, help="llama-server threads when started here")
@@ -176,6 +183,10 @@ def main():
                          "needs whisper.cpp's whisper-server")
     ap.add_argument("--whisper-model", type=Path, default=None, help="ggml whisper model (default base.en)")
     a = ap.parse_args()
+    if a.base:
+        a.gguf = BASE_GGUF
+    a.sft = a.sft or (not a.base and a.gguf.name.startswith("planner-"))
+    print(f"[agent] model {a.gguf.name}" + (" (fine-tuned, short prompt)" if a.sft else ""), flush=True)
     system = SFT_SYSTEM if a.sft else None
     if a.model:
         be = TransformersBackend(a.model, constrained=True, system=system)
