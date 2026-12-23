@@ -181,7 +181,7 @@ def parse(text: str, object_ids: list[str]) -> list[Step]:
 
 
 PUSH_RE = re.compile(r"\b(push\w*|shov\w*|kick\w*|nudg\w*)\b", re.I)
-KICK_RE = re.compile(r"\b(kick\w*|shoot|boot)\b", re.I)
+KICK_RE = re.compile(r"\b(kick\w*|shoot|boot|punt\w*)\b", re.I)
 # keep after a ball: chase it, play football / fetch with it
 CHASE_RE = re.compile(r"\b(chas\w*|fetch|run after|go after|play (with|football|soccer)|dribbl\w*|follow the (big )?ball)\b", re.I)
 KEEP_RE = re.compile(r"\b(keep|continue|carry on|until|don'?t stop|non-?stop|forever)\b", re.I)

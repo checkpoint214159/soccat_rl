@@ -317,22 +317,23 @@ def i_steps(rng, objs, person, extra):
 
 def i_question(rng, objs, person):
     r = rng.random()
-    kinds = {}
-    for o in objs:
-        kinds.setdefault(o[0].rsplit("_", 1)[0], []).append(o[0].rsplit("_", 1)[1])
-    if r < 0.35:
-        k = rng.choice(list(KINDS))
-        noun = KINDS[k][0]
-        have = kinds.get(k, [])
-        q = rng.choice([f"is there a {noun}?", f"do you see a {noun}?", f"can you see a {noun}?", f"any {noun}s around?"])
-        a = (f"Yes, I see a {have[0]} {noun}." if len(have) == 1 else f"Yes, I see {len(have)} {noun}s.") if have else \
-            f"No, I don't see a {noun}."
-        return q, [f"say {a}"]
     if r < 0.55:
-        k = rng.choice(list(KINDS))
-        noun = KINDS[k][0]
-        n = len(kinds.get(k, []))
-        return rng.choice([f"how many {noun}s are there?", f"count the {noun}s"]), [f"say I count {n} {noun}{'s' if n != 1 else ''}."]
+        noun, big = rng.choice([("ball", False), ("cube", False), ("crate", False), ("box", False), ("ball", True),
+                                ("cube", True), ("crate", True)])
+        want = {"ball": ("ball", "big_ball"), "cube": ("cube", "small_cube"), "crate": ("crate", "big_crate"),
+                "box": ("big_box",)}[noun]
+        if big:                      # "big ball" / "small cube" / "big crate": only that kind
+            want = want[1:] if len(want) > 1 else want
+            noun = {"ball": "big ball", "cube": "small cube", "crate": "big crate", "box": "big box"}[noun]
+        have = [name_of(o[0]) for o in objs if o[0].rsplit("_", 1)[0] in want]
+        if r < 0.35:
+            q = rng.choice([f"is there a {noun}?", f"do you see a {noun}?", f"can you see a {noun}?", f"any {noun}s around?"])
+            a = (f"Yes, I see a {have[0]}." if len(have) == 1 else f"Yes, I see {len(have)} {noun}s.") if have else \
+                f"No, I don't see a {noun}."
+        else:
+            q = rng.choice([f"how many {noun}s are there?", f"count the {noun}s", f"how many {noun}s do you see?"])
+            a = f"I count {len(have)} {noun}{'s' if len(have) != 1 else ''}."
+        return q, [f"say {a}"]
     if r < 0.7:
         return rng.choice(["where am I?", "where is the person?", "can you see me?"]), \
             [f"say {'Yes, I can see you.' if person else 'I cannot see you.'}"]
@@ -342,6 +343,22 @@ def i_question(rng, objs, person):
                        ("tell me a joke", "Why did the cat sit on the computer? To keep an eye on the mouse!"),
                        ("thank you", "You're welcome!")])
     return q, [f"say {a}"]
+
+
+def i_not(rng, objs, person):
+    """'don't push it, just look at it' / 'stop chasing the ball'."""
+    if rng.random() < 0.4:
+        return rng.choice(["stop chasing the ball", "stop pushing", "stop pushing it", "quit chasing it", "enough playing",
+                           "stop kicking the ball", "that's enough, stop", "no more pushing"]), ["stop"]
+    p = pick_obj(rng, objs)
+    if not p:
+        return None
+    ph, o = p
+    dont = rng.choice(["push", "kick", "touch", "move"])
+    t, prog = rng.choice([("just walk up to {o}", [f"go {o}"]), ("only look at {o}", [f"face {o}"]),
+                          ("just go to {o}", [f"go {o}"]), ("just face {o}", [f"face {o}"])])
+    return rng.choice(["don't {d} it, {t}", "{t}, but don't {d} it", "{t} and don't {d} it"]).format(
+        d=dont, t=t.format(o=ph)), prog
 
 
 def i_cant(rng, objs, person):
@@ -354,8 +371,8 @@ def i_cant(rng, objs, person):
 
 INTENTS = [(i_move, 4), (i_turn, 3), (i_go, 4), (i_push, 3), (i_face, 2), (i_come, 2), (i_say, 1),
            (i_describe, 1), (i_stop, 1), (i_kick, 1.5), (i_chase, 1.5), (i_sit, 1.2), (i_stand, 0.8), (i_wave, 0.8),
-           (i_steps, 2.0), (i_question, 1.5), (i_cant, 0.8)]
-SOLO = {i_describe, i_question, i_cant, i_stop}       # these are whole answers, never part of a chain
+           (i_steps, 2.0), (i_question, 1.5), (i_cant, 0.8), (i_not, 0.8)]
+SOLO = {i_describe, i_question, i_cant, i_stop, i_not}       # these are whole answers, never part of a chain
 JOIN = [" and ", " then ", ", then ", " and then ", ". then ", ", after that "]
 
 

@@ -39,6 +39,7 @@ class Plan:
     free_play: bool = False
     run_args: list[str] = field(default_factory=list)
     mimic_python: Path | None = None
+    planner: Path | None = None
     api_port: int = 8765
     port: int = 8080
 
@@ -53,12 +54,14 @@ def parse(argv: list[str]) -> Plan:
     ap.add_argument("--copy", action="store_true", help="start in copy mode (needs --camera): it copies the person")
     ap.add_argument("--free-play", action="store_true", help="start in free play (needs --listen)")
     ap.add_argument("--mimic-python", type=Path, default=None, help="Python with MediaPipe for the camera program")
+    ap.add_argument("--planner", type=Path, default=None, metavar="GGUF",
+                    help="a fine-tuned planner (hf_sft_job.py output) instead of the default model; implies --listen")
     a, rest = ap.parse_known_args(argv)
     if a.copy and a.camera is None:
         ap.error("--copy needs --camera")
     if a.copy and a.free_play:
         ap.error("--copy and --free-play cannot be on together")
-    p = Plan(listen=a.listen or a.voice or a.free_play, voice=a.voice, camera=a.camera, copy=a.copy,
+    p = Plan(listen=a.listen or a.voice or a.free_play or a.planner is not None, voice=a.voice, planner=a.planner, camera=a.camera, copy=a.copy,
              free_play=a.free_play, run_args=rest, mimic_python=a.mimic_python)
     p.port, p.api_port = _port(rest, "--port", 8080), _port(rest, "--api-port", 8765)
     return p
@@ -100,7 +103,8 @@ def commands(p: Plan, py: str = sys.executable) -> list[tuple[str, list[str]]]:
     cmds = [("playground", [py, str(HERE / "run.py"), *p.run_args])]
     if p.listen:
         cmds.append(("language model", [py, str(HERE / "llm" / "agent.py"), "--listen", "--api", api,
-                                         *(["--voice"] if p.voice else [])]))
+                                         *(["--voice"] if p.voice else []),
+                                         *(["--gguf", str(p.planner), "--sft"] if p.planner else [])]))
     if p.camera is not None:
         cmds.append(("camera", [str(mimic_python(p)), "-I", str(HERE / "mimic.py"), "--camera", str(p.camera),
                                 "--api", api]))
