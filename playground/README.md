@@ -58,10 +58,16 @@ separate crouch-sit policy. Only the crouch sit: the rump sit policy failed its 
 
 ## Pushing things
 
-**Chasing a ball**: "chase the ball", "play with the big ball", "let's play football" kick a ball, find it again and kick
-it again until you say stop (the **Chase the ball** button, or `chase_ball` in the API, with `id` for a given ball). It
-takes the nearest ball, preferring one in front, and the 14 cm `big_ball` as well as the 6 cm `ball`: the robot stops
-further back from the big one by the difference in radius. Measured: 4 of 4 kicks of the big ball, 1.5-2.3 m each.
+**Kicking, pushing and chasing anything.** "Kick the screwdriver", "push the mug", "chase the can": every skill
+works on any object the robot perceives, from what perception reports (where it is, how big it looks), never from
+the simulator's catalogue. With the robot's own eye that is the camera's measurement; with exact positions, the
+object's real shape as it lies. The kick puts a low thing (under 4.5 cm) inside the foot's reach (the foot gets 5 cm
+ahead of the trunk centre; the shell's front is at 7 cm from 6 cm up), lines up at most twice and then kicks from
+where it is, and counts a kick as done whatever the object does; if the foot did not reach it, it bumps it with its
+body. Measured over 3 starts each: every kick moved its object, small cube 0.24-0.45 m, screwdriver 0.07-0.24, cube
+0.07-0.15, crate 0.02-0.16, balls 1.9-2.5. "Chase" (the **Chase the ball** button, or `chase_ball` with `id`) kicks
+it, finds it and kicks it again until you say stop; without a name, the nearest thing labelled a ball. The
+`screwdriver` prop (17 cm, 45 g) is there to try something that is not a toy.
 
 "Push the crate" keeps pushing until you say or type **stop** ("stop" acts at once, without waiting for the LLM; the
 Stop button does the same). "Push it a bit" / "push it 50 cm" pushes that far. If the object slips away or the robot
