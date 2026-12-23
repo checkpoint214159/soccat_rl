@@ -78,8 +78,11 @@ OBJECT_KINDS = {
     "big_crate":  {"type": "box",    "half": 0.10,  "mass": 0.25,  "count": 3, "note": "20 cm crate, 250 g"},
     "ball":       {"type": "sphere", "half": 0.03,  "mass": 0.03,  "count": 6, "note": "6 cm ball, 30 g"},
     "big_ball":   {"type": "sphere", "half": 0.07,  "mass": 0.06,  "count": 3, "note": "14 cm ball, 60 g"},
+    "screwdriver": {"type": "box", "half": 0.012, "dims": [0.085, 0.012, 0.012], "mass": 0.045, "count": 3,
+                    "note": "17 cm long, 2.4 cm thick, 45 g"},
 }
-BALL_KINDS = ("ball", "big_ball")   # what can be kicked and chased
+# Spawning and parking use this catalogue; the robot's skills never do: they work from what perception reports for an
+# object (where it is and how big it looks), so they work the same on anything a detector finds.
 PROP_FRICTION = 0.35   # cardboard / plastic on a smooth floor (priority 1, so the floor's 1.0 does not win)
 # The walker stands still on a zero-ish command: measured 0.09 m/s -> 0, 0.12 -> 0.14; behaviours never ask for less.
 MIN_SPEED, MIN_TURN = 0.11, 0.3
@@ -268,9 +271,7 @@ class PushObject(Behavior):
     def __init__(self, sim: "SimCore", oid: str, distance: float | None, direction: float, speed=0.2,
                  retries=6):
         self.oid = oid
-        kind = (sim.memory.objects[oid]["kind"] if sim.perception_mode == "eye" and oid in sim.memory.objects
-                else sim._slot(oid)["kind"])
-        self.half = OBJECT_KINDS[kind]["half"]
+        self.half = sim.object_half(oid, along=direction)      # how big it looks from where it is pushed, not what it is
         o = sim.object_xy(oid)
         self.endless = distance is None
         super().__init__("push_object", {"object": oid, "distance_m": "until stopped" if self.endless else round(distance, 3),
@@ -475,6 +476,9 @@ class KickBall(PushObject):
 
     AHEAD, SIDE = 0.09, 0.045            # where the ball should be, robot frame (m)
     HOLD_S, KICK_S, AFTER_S = 0.4, 1.5, 1.0
+    REACH = 0.04              # near side of a low object, ahead of the trunk centre (m)
+    BUMP_S, BUMP_V = 0.8, 0.25   # the foot missed (it did not move): bump it with the body, this long at this speed
+    LINEUPS = 2               # told to kick, it kicks: this many tries to line up well, then it kicks anyway
     X_OK, Y_OK = (0.05, 0.105), (0.022, 0.068)
     BRAKE = 0.125                        # stop walking here: it coasts 2-6 cm
 
@@ -482,9 +486,15 @@ class KickBall(PushObject):
         super().__init__(sim, oid, 0.3, direction)
         self.kind, self.timeout, self.retries = "kick", 60.0, 5
         self.foot = foot
-        # the distances above are for the 6 cm ball: a bigger one stands further off by the difference in radius
-        kinds = {**{k: v["kind"] for k, v in sim.memory.objects.items()}, **{k: v["kind"] for k, v in sim.active.items()}}
-        extra = OBJECT_KINDS.get(kinds.get(oid, "ball"), OBJECT_KINDS["ball"])["half"] - OBJECT_KINDS["ball"]["half"]
+        # the distances above are for a 6 cm ball: anything else stands off by the difference in (seen) half size;
+        # something taller than the foot's reach would meet the front of the shell first: stop with the shell clear of it
+        # Measured: the kicking foot reaches 5 cm in front of the trunk centre; from 6 cm up the shell's front is at 7 cm.
+        # A low thing (under 4.5 cm) is put with its near side 4 cm ahead, inside the foot's reach; anything taller as the
+        # ball is (near side 6 cm ahead), which suits round things; a tall flat-faced one the foot cannot reach: see bump.
+        low = 2 * sim.object_half(oid, vertical=True) < 0.045
+        extra = (self.REACH + self.half - self.AHEAD) if low else self.half - 0.03
+        self.bumped = False
+        self.lineups = 0          # line-ups that ended out of the window: after LINEUPS it kicks from where it is
         self.extra = extra
         if extra:
             self.AHEAD, self.BRAKE = self.AHEAD + extra, self.BRAKE + extra
@@ -501,6 +511,16 @@ class KickBall(PushObject):
         rel = self._obj(sim) - np.array([x, y])
         c, s = math.cos(yaw), math.sin(yaw)
         return c * rel[0] + s * rel[1], -s * rel[0] + c * rel[1]
+
+    def _near(self, sim) -> bool:
+        ahead, left = self._ball(sim)
+        return 0 < ahead < self.AHEAD + 0.15 and abs(left) < self.half + 0.1
+
+    def _kick_now(self, sim, now):
+        self.p0 = self._obj(sim).copy()
+        sim.kick_policy().reset()
+        self._enter("kick", now)
+        return np.zeros(3, np.float32)
 
     def _again(self, why: str):
         self.tries += 1
@@ -526,7 +546,9 @@ class KickBall(PushObject):
             if self.t_line is None:
                 self.t_line = now
             elif now - self.t_line > 20.0:
-                return self._again("could not line up")
+                if self._near(sim):                      # close enough to swing at it
+                    return self._kick_now(sim, now)
+                return self._again("could not get to it")
             if self.waypoint is None and float((r - o) @ self.d) > -0.05:       # on the far side: walk around it
                 self.waypoint = o + self.n * (1 if float((r - o) @ self.n) >= 0 else -1) * 0.20 - self.d * 0.05
             if self.waypoint is not None:
@@ -556,23 +578,33 @@ class KickBall(PushObject):
                 self.brake = self.X_OK[1] - 0.005
                 self._enter("creep", now)
                 return still
-            if not (self.X_OK[0] <= ahead <= self.X_OK[1] and self.Y_OK[0] <= side <= self.Y_OK[1]):
-                sim.log(f"kick: ball at {ahead * 100:.0f} cm ahead, {side * 100:.0f} cm to the side: lining up again")
+            if not (self.X_OK[0] <= ahead <= self.X_OK[1] and self.Y_OK[0] <= side <= self.Y_OK[1]) \
+                    and self.lineups < self.LINEUPS:
+                self.lineups += 1
+                sim.log(f"kick: it is {ahead * 100:.0f} cm ahead, {side * 100:.0f} cm to the side: lining up again")
                 return self._again("could not line up")
-            self.p0 = self._obj(sim).copy()
-            sim.kick_policy().reset()
-            self._enter("kick", now)
+            return self._kick_now(sim, now)
         elif self.phase == "kick" and now - self.t_phase >= self.KICK_S:
             sim.policy.reset()
             self._enter("after", now)
+        elif self.phase == "bump":
+            if now - self.t_phase < self.BUMP_S:
+                return np.array([self.BUMP_V, 0, 0], np.float32)
+            self._enter("after", now)
         elif self.phase == "after" and now - self.t_phase >= self.AFTER_S:
-            if sim.perception_mode == "eye":   # the ball is gone from where the eye last saw it
-                self.finish("done", f"kicked with the {self.foot} foot")
-                return still
-            gone = float(np.linalg.norm(self._obj(sim) - self.p0))
-            if gone < 0.15:
-                return self._again("missed the ball")
-            self.finish("done", f"kicked with the {self.foot} foot; the ball rolled {gone:.1f} m so far")
+            if sim.perception_mode == "eye":   # moved from where the eye saw it before the kick? (unseen: it went off)
+                mem = self._mem(sim)
+                seen = mem is not None and now - mem["last_seen_s"] < self.AFTER_S
+                gone = float(np.linalg.norm(np.array(mem["position"][:2]) - self.p0)) if seen else None
+            else:
+                gone = float(np.linalg.norm(self._obj(sim) - self.p0))   # how far it goes is up to the object
+            if gone is not None and gone < 0.01 and not self.bumped:     # the foot did not reach it
+                self.bumped = True
+                sim.log("kick: the foot did not reach it; bumping it with the body")
+                self._enter("bump", now)
+                return np.array([self.BUMP_V, 0, 0], np.float32)
+            how = "bumped it with its body (the foot could not reach)" if self.bumped else f"kicked with the {self.foot} foot"
+            self.finish("done", how + ("" if gone is None else f"; it has moved {gone:.2f} m so far"))
         return still
 
     def act(self, sim, s: Signals) -> np.ndarray | None:
@@ -606,13 +638,14 @@ class ChaseBall(Behavior):
 
     def _nearest(self, sim):
         now, (x, y, _) = float(sim.data.time), sim.robot_xy_yaw()
-        if sim.perception_mode == "eye":
-            balls = [k for k, v in sim.memory.objects.items() if v["kind"] in BALL_KINDS and now - v["last_seen_s"] < 1.0]
-        else:                                                     # not one that has rolled off the table
+        if sim.perception_mode == "eye":                          # in sight just now
+            seen = [k for k, v in sim.memory.objects.items() if now - v["last_seen_s"] < 1.0]
+        else:                                                     # not one that has gone off the table
             z = sim.ground() - sim.step_height()
-            balls = [k for k, v in sim.active.items() if v["kind"] in BALL_KINDS and abs(sim.data.xpos[v["body"]][2] - z) < 0.12]
-        if self.oid in balls:                                     # the one it was asked to chase
-            return self.oid
+            seen = [k for k in sim.active if abs(sim.object_pos(k)[2] - sim.object_half(k, vertical=True) - z) < 0.05]
+        if self.oid is not None:                                  # the one it was asked to chase, and only that
+            return self.oid if self.oid in seen else None
+        balls = [k for k in seen if "ball" in k]                  # not told which: something labelled a ball
         yaw = sim.robot_xy_yaw()[2]
 
         def cost(k):                                              # nearest, but one in front beats one behind
@@ -841,7 +874,7 @@ class SimCore:
                     b = wb.add_body(name=f"obj_{oid}", pos=pos)
                     b.add_freejoint(name=f"obj_{oid}")
                     gt = mujoco.mjtGeom.mjGEOM_BOX if k["type"] == "box" else mujoco.mjtGeom.mjGEOM_SPHERE
-                    size = [k["half"]] * 3 if k["type"] == "box" else [k["half"], 0, 0]
+                    size = (k.get("dims") or [k["half"]] * 3) if k["type"] == "box" else [k["half"], 0, 0]
                     b.add_geom(name=f"obj_{oid}", type=gt, size=size, rgba=[*rgb, 1.0], mass=k["mass"],
                                contype=15, conaffinity=15, condim=6 if k["type"] == "sphere" else 3, priority=1,
                                friction=[PROP_FRICTION, 0.02, ROLLING * k["half"]] if k["type"] == "sphere"
@@ -907,6 +940,7 @@ class SimCore:
             j = m.joint(f"obj_{oid}")
             slot["qadr"], slot["dadr"] = int(j.qposadr[0]), int(j.dofadr[0])
             slot["body"] = m.body(f"obj_{oid}").id
+            slot["geom"] = m.geom(f"obj_{oid}").id
         self.delay = ip.BamCommandDelay(ip.BAM_DELAY_MIN_LAG * self.substeps,
                                         ip.BAM_DELAY_MAX_LAG * self.substeps, seed=seed)   # same milliseconds
 
@@ -1712,9 +1746,8 @@ class SimCore:
 
     def go_to_object(self, oid, standoff=0.12, speed=0.2) -> dict:
         with self.lock:
-            self.object_xy(oid)   # raises if unknown / not seen
-            kind = self.memory.objects[oid]["kind"] if self.perception_mode == "eye" else self._slot(oid)["kind"]
-        half = OBJECT_KINDS[kind]["half"]
+            o, (rx, ry, _) = self.object_xy(oid), self.robot_xy_yaw()   # raises if unknown / not seen
+            half = self.object_half(oid, along=math.atan2(o[1] - ry, o[0] - rx))
 
         def target():  # a point `standoff` short of the object's centre, on the robot-object line
             ox, oy = self.object_xy(oid)
@@ -1742,7 +1775,6 @@ class SimCore:
         from the robot (along the robot -> object line). distance = None: keep pushing until stop()."""
         with self.lock:
             o = self.object_xy(oid)
-            kind = (self.memory.objects[oid]["kind"] if self.perception_mode == "eye" else self._slot(oid)["kind"])
             rx, ry, yaw = self.robot_xy_yaw()
             if to is not None:
                 dx, dy = float(to[0]) - o[0], float(to[1]) - o[1]
@@ -1751,28 +1783,26 @@ class SimCore:
                 direction = math.radians(direction_deg) + (yaw if frame == "robot" else 0.0)
             else:
                 direction = math.atan2(o[1] - ry, o[0] - rx)
-            if OBJECT_KINDS[kind]["type"] == "sphere":
-                speed = min(speed, 0.12)   # a ball rolls away from a fast push and leaves the line
+            if "ball" in oid:              # labelled a ball: it rolls away from a fast push and leaves the line
+                speed = min(speed, 0.12)
             b = PushObject(self, oid, None if distance is None else float(distance), wrap(direction), speed=speed)
         return self._start(b)
 
     def kick(self, oid=None, direction_deg=None, frame="robot", to=None, foot=None) -> dict:
-        """Kick a ball (the nearest one if oid is None) straight away from the robot, or in a direction / toward `to`."""
+        """Kick an object (any; if oid is None the nearest one labelled a ball) straight away from the robot, or in a
+        direction / toward `to`."""
         if foot not in (None, "left", "right"):
             raise KeyError(f"unknown foot {foot!r}; use left or right")
         with self.lock:
             self.kick_policy()
             rx, ry, yaw = self.robot_xy_yaw()
-            kinds = ({k: v["kind"] for k, v in self.memory.objects.items()} if self.perception_mode == "eye"
-                     else {k: v["kind"] for k, v in self.active.items()})
             if oid is None:
-                balls = [k for k, v in kinds.items() if v in BALL_KINDS]
+                known = self.memory.objects if self.perception_mode == "eye" else self.active
+                balls = [k for k in known if "ball" in k]
                 if not balls:
-                    raise KeyError("no ball to kick")
+                    raise KeyError("no ball to kick: say which object")
                 oid = min(balls, key=lambda k: math.hypot(*(self.object_xy(k) - np.array([rx, ry]))))
             o = self.object_xy(oid)
-            if kinds[oid] not in BALL_KINDS:
-                raise KeyError(f"{oid} is not a ball; push it instead")
             if to is not None:
                 direction = math.atan2(float(to[1]) - o[1], float(to[0]) - o[0])
             elif direction_deg is not None:
@@ -1832,15 +1862,11 @@ class SimCore:
         return {"stairs_mode": self.stairs_mode}
 
     def chase_ball(self, kicks: int | None = None, oid: str | None = None) -> dict:
-        """Look for a ball (`oid`, else the nearest, preferring one in front), kick it, look for it again ... until
-        stopped, out of sight, or `kicks` times."""
+        """Go after `oid` (any object; else the nearest labelled a ball, preferring one in front): kick it, find it
+        again, kick it again ... until stopped, out of sight, or `kicks` times."""
         self.kick_policy()
         if oid is not None:
-            kind = (self.memory.objects.get(oid) or self.active.get(oid) or {}).get("kind")
-            if kind is None:
-                raise KeyError(f"no object {oid!r}")
-            if kind not in BALL_KINDS:
-                raise KeyError(f"{oid} is not a ball")
+            self.object_xy(oid)                     # raises if it is not known / not seen
         return self._start(ChaseBall(kicks, oid))
 
     def look(self, yaw_deg=0.0, pitch_deg=0.0, seconds=5.0) -> dict:
@@ -1981,6 +2007,34 @@ class SimCore:
             o["position"][:2] = [float(p[0]), float(p[1])]
         return p
 
+    def object_pos(self, oid: str) -> np.ndarray:
+        """Centre (x, y, z) as perceived."""
+        if self.perception_mode == "eye":
+            return np.array(self.memory.objects[oid]["position"][:3], float) if oid in self.memory.objects else \
+                np.array([*self.object_xy(oid), 0.0])
+        return self.data.xpos[self._slot(oid)["body"]].copy()
+
+    def object_half(self, oid: str, vertical: bool = False, along: float | None = None) -> float:
+        """How big `oid` is: half its footprint (largest horizontal half extent), its half depth seen from the world
+        direction `along` (rad), or, vertical=True, half its height,
+        as perception measures it. Eye mode: the camera's estimate. Exact mode: the object's actual shape, turned as it
+        lies; never its kind, so any object works."""
+        if self.perception_mode == "eye":
+            o = self.memory.objects.get(oid)
+            if o is None:
+                raise KeyError(f"I have not seen {oid!r}")
+            return float(o.get("height_m", 0.05) / 2 if vertical else o.get("half_m", o["position"][2]))
+        g = self._slot(oid)["geom"]
+        m, d = self.model, self.data
+        sz = m.geom_size[g]
+        if m.geom_type[g] == mujoco.mjtGeom.mjGEOM_SPHERE:
+            return float(sz[0])
+        R = d.geom_xmat[g].reshape(3, 3)
+        if along is not None and not vertical:                  # a box's support distance in that direction
+            return float(np.abs(R.T @ np.array([math.cos(along), math.sin(along), 0.0])) @ sz)
+        ext = np.abs(R) @ sz                                    # half extents along the world axes
+        return float(ext[2] if vertical else max(ext[0], ext[1]))
+
     def _slot(self, oid: str) -> dict:
         if oid not in self.active:
             raise KeyError(f"no spawned object {oid!r}; spawned: {', '.join(self.active) or 'none'}")
@@ -2002,7 +2056,7 @@ class SimCore:
             if frame == "robot":
                 c, s = math.cos(yaw), math.sin(yaw)
                 x, y = rx + c * x - s * y, ry + s * x + c * y
-            half = OBJECT_KINDS[kind]["half"]
+            half = (OBJECT_KINDS[kind].get("dims") or [OBJECT_KINDS[kind]["half"]] * 3)[2]
             z = TABLE_H * self.on_table(x, y) + (half + 0.002 if z is None else max(z, half))
             qa, da = slot["qadr"], slot["dadr"]
             self.data.qpos[qa:qa + 7] = [x, y, z, 1, 0, 0, 0]
@@ -2031,7 +2085,7 @@ class SimCore:
     def move_object(self, oid, x, y, z=None) -> dict:
         with self.lock:
             slot = self._slot(oid)
-            half = OBJECT_KINDS[slot["kind"]]["half"]
+            half = (OBJECT_KINDS[slot["kind"]].get("dims") or [OBJECT_KINDS[slot["kind"]]["half"]] * 3)[2]
             qa, da = slot["qadr"], slot["dadr"]
             self.data.qpos[qa:qa + 7] = [x, y, TABLE_H * self.on_table(x, y) + half + 0.002 if z is None else z, 1, 0, 0, 0]
             self.data.qvel[da:da + 6] = 0
@@ -2050,7 +2104,8 @@ class SimCore:
         if self.perception_mode != "eye":
             return [self._obj_info(s) for s in self.active.values()]
         now = float(self.data.time)
-        return [{"id": oid, "kind": o["kind"], "color": o["color"], "size": OBJECT_KINDS[o["kind"]]["note"],
+        return [{"id": oid, "kind": o["kind"], "color": o["color"],
+                 "size": f"looks about {200 * o.get('half_m', o['position'][2]):.0f} cm across, {100 * o.get('height_m', 0):.0f} cm tall",
                  "position": [round(v, 3) for v in o["position"]], "relative_to_robot": self._rel(o["position"]),
                  "seen_s_ago": round(now - o["last_seen_s"], 1)} for oid, o in self.memory.objects.items()]
 

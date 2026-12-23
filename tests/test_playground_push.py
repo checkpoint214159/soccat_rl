@@ -55,3 +55,19 @@ def test_the_small_cube_moves(core):
         core.step()
     core.stop()
     assert np.linalg.norm(core.object_xy(oid) - p0) > 0.4    # was 0.1-0.2 m in 40 s, between the feet
+
+
+def test_it_kicks_whatever_it_is_told_to(core):
+    """No kind lookup: a screwdriver (not a playground prop the skills know) is kicked, and the foot reaches it."""
+    core.reset_robot(0, 0, 0)
+    core.clear_objects()
+    oid = core.spawn("screwdriver", 0.5, 0.0)["id"]
+    p0 = core.object_xy(oid).copy()
+    assert core.object_half(oid, vertical=True) < 0.02 and core.object_half(oid) > 0.07   # its measured shape
+    core.kick(oid)
+    for _ in range(50 * 30):
+        if core.behavior is None or core.behavior.status != "running":
+            break
+        core.step()
+    assert np.linalg.norm(core.object_xy(oid) - p0) > 0.03
+    assert not core.fallen

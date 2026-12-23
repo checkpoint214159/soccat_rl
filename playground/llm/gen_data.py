@@ -24,7 +24,10 @@ from skills import check_plan, is_ball, parse, scene_summary  # noqa: E402
 
 KINDS = {"cube": ["cube", "block"], "small_cube": ["small cube", "little cube", "small block", "tiny cube"],
          "big_box": ["big box", "large box", "big cube"], "ball": ["ball", "sphere", "small ball"],
-         "big_ball": ["big ball", "large ball", "beach ball"], "crate": ["crate"], "big_crate": ["big crate", "large crate"]}
+         "big_ball": ["big ball", "large ball", "beach ball"], "crate": ["crate"], "big_crate": ["big crate", "large crate"],
+         # things a detector may report besides the playground's props: the planner must take any label
+         "screwdriver": ["screwdriver"], "cup": ["cup", "mug"], "shoe": ["shoe"], "bottle": ["bottle"],
+         "toy_car": ["toy car", "little car"], "book": ["book"], "can": ["can", "tin can"], "sock": ["sock"]}
 STEPS_NEAR = {"distance_to_edge_m": 0.5, "robot_on_them": False}
 COLORS = ["red", "blue", "green", "yellow", "purple", "orange"]
 
@@ -267,11 +270,15 @@ def i_kick(rng, objs, person):
         return None
     ph, o = p
     t = rng.choice(["kick {o}", "give {o} a kick", "boot {o}", "kick {o} away", "shoot {o}", "kick {o} hard"]).format(o=ph)
-    return t, [f"kick {o}"] if is_ball(o) else [f"push {o} 0.3"]
+    return t, [f"kick {o}"]          # anything can be kicked
 
 
 def i_chase(rng, objs, person):
     balls = _balls(objs)
+    if objs and rng.random() < 0.3:    # anything can be chased when it is named
+        o = rng.choice(objs)[0]
+        return rng.choice(["chase {o}", "go after {o}", "keep kicking {o}", "kick {o} around"]).format(
+            o=obj_phrase(rng, o, objs)), [f"chase {o}"]
     if not balls:
         return None
     o = rng.choice(balls)[0]
@@ -421,7 +428,7 @@ def follow_up(rng, s):
     elif objs:
         o = objs[-1]
         cmd, prog = rng.choice([(f"now push it", f"push {o}"), ("push it a bit", f"push {o} 0.2"), ("look at it", f"face {o}"),
-                                ("go to it", f"go {o}"), ("kick it", f"kick {o}" if is_ball(o) else f"push {o} 0.3")])
+                                ("go to it", f"go {o}"), ("kick it", f"kick {o}")])
     else:
         return None
     return {**s, "cmd": cmd, "program": prog, "previous": prev}

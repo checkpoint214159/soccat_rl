@@ -11,8 +11,8 @@ every generated token costs real time.
     go OBJ       walk up to an object and face it
     push OBJ     walk up to an object and keep pushing it until told to stop
     push OBJ M   walk up to an object and push it M metres forward
-    kick BALL    walk up to a ball and kick it away
-    chase BALL   chase a ball: kick it, find it, kick it again ... until told to stop (no BALL: the nearest)
+    kick OBJ     walk up to an object (anything it sees) and kick it away
+    chase OBJ    go after an object: kick it, find it, kick it again ... until told to stop (no OBJ: the nearest ball)
     climb        walk up the steps onto the platform; on the platform: down the other side
     face OBJ     turn to face an object (OBJ may also be "person")
     come         walk to the person
@@ -135,8 +135,6 @@ def parse(text: str, object_ids: list[str]) -> list[Step]:
         n = VERBS[verb]
         if verb == "chase":
             obj = resolve_object("_".join(toks), object_ids) if toks else None
-            if obj is not None and not is_ball(obj):
-                raise ParseError(f"can only chase a ball, not {obj}")
             steps.append(Step("chase", [obj] if obj else []))
             continue
         if verb in ("go", "face", "kick"):
@@ -208,11 +206,10 @@ def check_plan(utterance: str, steps: list[Step], object_ids: list[str] = ()) ->
             steps = [*steps[:i], Step("climb"), *steps[i + 1:]]
     balls = [o for o in object_ids if is_ball(o)]           # nearest first
     out = []
-    for s in steps:                                          # kicks are for balls, everything else is pushed
-        ball = bool(s.args) and is_ball(s.args[0])
-        if s.verb == "kick" and not (ball and kicking):
-            s = Step("push", s.args[:1] + ([0.3] if kicking else []))
-        elif s.verb in ("push", "go") and ball and kicking and not any(t.verb == "kick" for t in steps):
+    for s in steps:                     # anything can be kicked; asked to kick, a push or walking up to it is a kick
+        if s.verb == "kick" and not kicking and PUSH_RE.search(utterance):
+            s = Step("push", s.args[:1])                     # "push it" written as a kick
+        elif s.verb in ("push", "go") and s.args and kicking and not any(t.verb == "kick" for t in steps):
             s = Step("kick", s.args[:1])
         out.append(s)
     steps = out
@@ -223,7 +220,7 @@ def check_plan(utterance: str, steps: list[Step], object_ids: list[str] = ()) ->
     if chase and all(s.verb == "say" for s in steps) and balls:   # "let's play football" answered with "I can't"
         steps = [Step("chase", [balls[0]])]
     if chase and not any(s.verb == "chase" for s in steps):    # "chase the ball" read as one kick, a push or walking up to it
-        i = next((i for i, s in enumerate(steps) if s.verb in ("kick", "push", "go") and s.args and is_ball(s.args[0])), None)
+        i = next((i for i, s in enumerate(steps) if s.verb in ("kick", "push", "go") and s.args), None)
         if i is not None:     # more kicks of it or a stop right after are part of the chase; other steps stay
             ball = steps[i].args[:1]
             rest = [t for t in steps[i + 1:] if not (t.verb == "stop" or (t.verb in ("kick", "push", "go") and t.args[:1] == ball))]

@@ -31,8 +31,7 @@ def test_the_ball_means_the_nearest_or_the_plain_one():
 def test_chase_is_a_command():
     assert plan("chase it", "chase big_ball_blue", ["big_ball_blue"]) == ["chase big_ball_blue"]
     assert plan("chase a ball", "chase", []) == ["chase"]
-    with pytest.raises(ParseError):
-        parse("chase cube_red", ["cube_red"])
+    assert plan("chase the cube", "chase cube_red", ["cube_red"]) == ["chase cube_red"]     # anything can be chased
 
 
 def test_chase_read_as_walking_up_or_one_kick_becomes_a_chase():
@@ -45,9 +44,12 @@ def test_chase_read_as_walking_up_or_one_kick_becomes_a_chase():
     assert plan("walk to the ball", "go big_ball_red", ids) == ["go big_ball_red"]
 
 
-def test_a_big_ball_is_kicked_not_pushed():
+def test_anything_can_be_kicked():
     assert plan("kick the big ball", "kick big_ball_red", ["big_ball_red"]) == ["kick big_ball_red"]
-    assert plan("kick the crate", "kick crate_red", ["crate_red"])[0].startswith("push crate_red")
+    assert plan("kick the screwdriver", "kick screwdriver_1", ["screwdriver_1"]) == ["kick screwdriver_1"]
+    assert plan("kick the screwdriver", "go screwdriver_1", ["screwdriver_1"]) == ["kick screwdriver_1"]   # not a push
+    assert plan("kick the crate", "push crate_red", ["crate_red"]) == ["kick crate_red"]
+    assert plan("push the crate", "kick crate_red", ["crate_red"]) == ["push crate_red"]
 
 
 def test_a_looping_model_walks_up_once():
@@ -56,7 +58,7 @@ def test_a_looping_model_walks_up_once():
 
 def test_grammar_offers_chase():
     g = scene_grammar("Objects: big_ball_red 0.5 m ahead (+0 deg).", "chase it", ["big_ball_red"])
-    assert '"chase" (" " ("big_ball_red"))?' in g and "chase |" in g
+    assert '"chase" (" " name)?' in g and '"kick " name' in g and "chase |" in g     # any object it sees
     g = scene_grammar("Objects: none.", "chase a ball", [])
     assert 'chase  ::= "chase"' in g            # it can still look around for one
 
@@ -111,4 +113,4 @@ def test_chase_takes_the_big_ball_in_front(core):
     assert np.linalg.norm(core.object_xy(small) - p0[small]) < 0.05
     assert not core.fallen
     with pytest.raises(KeyError):
-        core.chase_ball(1, "cube_red")
+        core.chase_ball(1, "cube_red")                       # not there
