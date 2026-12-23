@@ -17,7 +17,8 @@ from scipy.spatial import cKDTree
 GUESSES = 400
 START = np.array([0.05, 0.05, math.radians(5)])      # how well the start is known (standard deviation: m, m, rad)
 STEP_ERR, SLIDE_ERR, TURN_ERR = 0.15, 0.10, 0.06     # error of the counted steps: share of the way, sideways, share of the turn
-EDGE_SOFT, HIT_SOFT, STRANGER = 0.04, 0.05, 0.3      # m, m; how likely a hit is something the map does not know
+EDGE_SOFT, HIT_SOFT, STRANGER = 0.04, 0.05, 0.7      # m, m; how likely a hit is something the map does not know (at 0.3 a box passed for a station)
+MISSING = 0.5                                        # how likely a station that should be in plain view is not reported
 BEARING, RANGE = math.radians(4), 0.15               # of a station sighting: rad, share of the distance
 TRUST = 0.15                                         # rays of one frame err together: each counts only this much
 
@@ -85,8 +86,13 @@ class Localizer:
         log = np.zeros(GUESSES)
         dx, dy = self.stations[:, 0] - self.p[:, :1], self.stations[:, 1] - self.p[:, 1:2]
         r, b = np.hypot(dx, dy), np.arctan2(dy, dx) - self.p[:, 2:]
+        found = np.zeros(r.shape, bool)
         for bearing, dist in seen:
             e = (b - bearing + math.pi) % (2 * math.pi) - math.pi
             fit = np.exp(-0.5 * ((e / BEARING) ** 2 + ((r - dist) / (RANGE * r + 0.02)) ** 2))
             log += np.log(0.05 + fit.max(1))
+            found |= fit > 0.05
+        # well inside the picture and not far, but not seen: a hint against being there (something may hide it, though)
+        b = (b + math.pi) % (2 * math.pi) - math.pi
+        log += math.log(MISSING) * ((np.abs(b) < 0.5) & (r > 0.25) & (r < 1.3) & ~found).sum(1)
         self._weigh(0.5 * log)
