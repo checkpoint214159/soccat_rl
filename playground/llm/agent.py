@@ -84,7 +84,7 @@ def handle(be, ex: PlaygroundExecutor, utterance: str, log=print) -> dict:
     if st.get("perception") == "eye":   # it only knows what it has seen: look first if a named thing is unknown
         words = set(utterance.lower().replace(",", " ").split())
         colours = {"red", "blue", "green", "yellow", "purple", "orange"} & words
-        kinds = {"cube", "ball", "box", "block"} & words
+        kinds = {"cube", "ball", "box", "block", "crate"} & words
         known = " ".join(o["id"] for o in st["objects"])
         if any(c not in known for c in colours) or (kinds and not st["objects"]):
             log("  (looking around first: I have not seen that yet)")
@@ -92,13 +92,13 @@ def handle(be, ex: PlaygroundExecutor, utterance: str, log=print) -> dict:
             ex._call("POST", "/look_around", {"turns": 1.0, "wait": True, "timeout": 40}, timeout=60)
             st = ex.state()
     scene = scene_summary(st)
-    ids = [o["id"] for o in st["objects"]]
+    ids = [o["id"] for o in sorted(st["objects"], key=lambda o: o["relative_to_robot"]["distance_m"])]   # nearest first
     r = be.plan(scene, utterance, ids, previous=MEMORY.get("last"))
     log(f'> "{utterance}"  [{r.new_prompt_tokens} new prompt tok, {r.gen_tokens} gen tok, {r.seconds:.2f} s]')
     log("  plan: " + r.text.replace("\n", " | "))
     ex._call("POST", "/agent_note", {"text": f'heard "{utterance}" -> {r.text.replace(chr(10), " | ")}'})
     try:
-        steps = check_plan(utterance, parse(r.text, ids))
+        steps = check_plan(utterance, parse(r.text, ids), ids)
     except ParseError as e:
         log(f"  could not parse the plan: {e}")
         ex._call("POST", "/say", {"text": "Sorry, I didn't get that."})

@@ -68,7 +68,7 @@ ROUTES = {
                                                          b.get("speed", 0.2)), {**b, "wait": b.get("wait") and not b.get("until_stopped")}),
     "kick": lambda s, b: _waited(s, s.kick(b.get("id"), b.get("direction_deg"), b.get("frame", "robot"), b.get("to"),
                                            b.get("foot")), b),
-    "chase_ball": lambda s, b: _waited(s, s.chase_ball(b.get("kicks")), b),
+    "chase_ball": lambda s, b: _waited(s, s.chase_ball(b.get("kicks"), b.get("id")), b),
     "people": lambda s, b: s.place_person(b.get("name", "Ada"), b.get("x"), b.get("y"), b.get("yaw_deg"), b.get("height_m", 1.2),
                                            bool(b.get("remove", False))),
     "greet_people": lambda s, b: _waited(s, s.greet_people(b.get("count")), b),

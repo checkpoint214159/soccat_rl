@@ -117,10 +117,10 @@ def main():
         if a.no_state:
             st["robot"] = {}
         scene = scene_summary(st)
-        ids = [o["id"] for o in st["objects"]]
+        ids = [o["id"] for o in sorted(st["objects"], key=lambda o: o["relative_to_robot"]["distance_m"])]
         r = be.plan(scene, c["cmd"], ids, previous=c.get("previous"))
         try:
-            steps = check_plan(c["cmd"], parse(r.text, ids))
+            steps = check_plan(c["cmd"], parse(r.text, ids), ids)
             norm = normalise(steps, st)
             valid, ok, err = True, any(matches(steps, e) or matches(norm, e) for e in c["expect"]), ""
         except ParseError as e:

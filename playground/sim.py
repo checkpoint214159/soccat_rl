@@ -79,6 +79,7 @@ OBJECT_KINDS = {
     "ball":       {"type": "sphere", "half": 0.03,  "mass": 0.03,  "count": 6, "note": "6 cm ball, 30 g"},
     "big_ball":   {"type": "sphere", "half": 0.07,  "mass": 0.06,  "count": 3, "note": "14 cm ball, 60 g"},
 }
+BALL_KINDS = ("ball", "big_ball")   # what can be kicked and chased
 PROP_FRICTION = 0.35   # cardboard / plastic on a smooth floor (priority 1, so the floor's 1.0 does not win)
 # The walker stands still on a zero-ish command: measured 0.09 m/s -> 0, 0.12 -> 0.14; behaviours never ask for less.
 MIN_SPEED, MIN_TURN = 0.11, 0.3
@@ -470,6 +471,13 @@ class KickBall(PushObject):
         super().__init__(sim, oid, 0.3, direction)
         self.kind, self.timeout, self.retries = "kick", 60.0, 5
         self.foot = foot
+        # the distances above are for the 6 cm ball: a bigger one stands further off by the difference in radius
+        kinds = {**{k: v["kind"] for k, v in sim.memory.objects.items()}, **{k: v["kind"] for k, v in sim.active.items()}}
+        extra = OBJECT_KINDS.get(kinds.get(oid, "ball"), OBJECT_KINDS["ball"])["half"] - OBJECT_KINDS["ball"]["half"]
+        self.extra = extra
+        if extra:
+            self.AHEAD, self.BRAKE = self.AHEAD + extra, self.BRAKE + extra
+            self.X_OK = (self.X_OK[0] + extra, self.X_OK[1] + extra)
         self.params = {"object": oid, "direction_deg": round(math.degrees(direction), 1), "foot": foot or "either"}
         self.t_phase, self.brake, self.t_line = 0.0, self.BRAKE, None
 
@@ -503,7 +511,7 @@ class KickBall(PushObject):
             ahead, left = self._ball(sim)
             err = left + side                # > 0: the ball is too far left for this foot
         if self.phase == "approach":
-            back = 0.20
+            back = 0.20 + self.extra
             if self.t_line is None:
                 self.t_line = now
             elif now - self.t_line > 20.0:
@@ -526,14 +534,14 @@ class KickBall(PushObject):
             if ahead < self.brake:
                 self._enter("hold", now)
                 return still
-            if ahead > 0.35 or abs(err) > 0.10 or now - self.t_phase > 8.0:
+            if ahead > 0.35 + self.extra or abs(err) > 0.10 or now - self.t_phase > 8.0:
                 return self._again("the ball got away")
             wz = float(np.clip(2.0 * wrap(self.dir - yaw), -0.4, 0.4))
             return np.array([0.11, float(np.clip(2.0 * err, -0.06, 0.06)), wz], np.float32)
         if self.phase == "hold" and now - self.t_phase >= self.HOLD_S:
             ahead, left = self._ball(sim)
             side = -left if self.foot == "right" else left
-            if self.X_OK[1] < ahead < 0.2 and self.Y_OK[0] <= side <= self.Y_OK[1]:    # stopped short: a step more
+            if self.X_OK[1] < ahead < 0.2 + self.extra and self.Y_OK[0] <= side <= self.Y_OK[1]:    # stopped short: a step more
                 self.brake = self.X_OK[1] - 0.005
                 self._enter("creep", now)
                 return still
@@ -576,8 +584,9 @@ class ChaseBall(Behavior):
 
     SEARCH_S, ROLL_S = 19.0, 2.0         # 1.5 turns at 0.5 rad/s; time for a kicked ball to roll before looking again
 
-    def __init__(self, kicks: int | None = None):
-        super().__init__("chase_ball", {"kicks": kicks or "until stopped"}, timeout=math.inf)
+    def __init__(self, kicks: int | None = None, oid: str | None = None):
+        super().__init__("chase_ball", {"kicks": kicks or "until stopped", "ball": oid or "nearest"}, timeout=math.inf)
+        self.oid = oid
         self.left, self.done, self.failed = kicks or math.inf, 0, 0
         self.phase, self.t, self.inner = "search", None, None
 
@@ -587,11 +596,18 @@ class ChaseBall(Behavior):
     def _nearest(self, sim):
         now, (x, y, _) = float(sim.data.time), sim.robot_xy_yaw()
         if sim.perception_mode == "eye":
-            balls = [k for k, v in sim.memory.objects.items() if v["kind"] == "ball" and now - v["last_seen_s"] < 1.0]
+            balls = [k for k, v in sim.memory.objects.items() if v["kind"] in BALL_KINDS and now - v["last_seen_s"] < 1.0]
         else:                                                     # not one that has rolled off the table
             z = sim.ground() - sim.step_height()
-            balls = [k for k, v in sim.active.items() if v["kind"] == "ball" and abs(sim.data.xpos[v["body"]][2] - z) < 0.1]
-        return min(balls, key=lambda k: float(np.hypot(*(sim.object_xy(k) - np.array([x, y])))), default=None)
+            balls = [k for k, v in sim.active.items() if v["kind"] in BALL_KINDS and abs(sim.data.xpos[v["body"]][2] - z) < 0.12]
+        if self.oid in balls:                                     # the one it was asked to chase
+            return self.oid
+        yaw = sim.robot_xy_yaw()[2]
+
+        def cost(k):                                              # nearest, but one in front beats one behind
+            d = sim.object_xy(k) - np.array([x, y])
+            return float(np.hypot(*d)) + 0.25 * abs(wrap(math.atan2(d[1], d[0]) - yaw))
+        return min(balls, key=cost, default=None)
 
     def command(self, sim):
         now, still = float(sim.data.time), np.zeros(3, np.float32)
@@ -1739,12 +1755,12 @@ class SimCore:
             kinds = ({k: v["kind"] for k, v in self.memory.objects.items()} if self.perception_mode == "eye"
                      else {k: v["kind"] for k, v in self.active.items()})
             if oid is None:
-                balls = [k for k, v in kinds.items() if v == "ball"]
+                balls = [k for k, v in kinds.items() if v in BALL_KINDS]
                 if not balls:
                     raise KeyError("no ball to kick")
                 oid = min(balls, key=lambda k: math.hypot(*(self.object_xy(k) - np.array([rx, ry]))))
             o = self.object_xy(oid)
-            if kinds[oid] != "ball":
+            if kinds[oid] not in BALL_KINDS:
                 raise KeyError(f"{oid} is not a ball; push it instead")
             if to is not None:
                 direction = math.atan2(float(to[1]) - o[1], float(to[0]) - o[0])
@@ -1804,10 +1820,17 @@ class SimCore:
         self.stairs_mode = bool(on)
         return {"stairs_mode": self.stairs_mode}
 
-    def chase_ball(self, kicks: int | None = None) -> dict:
-        """Look for a ball, kick it, look for it again ... until stopped, out of sight, or `kicks` times."""
+    def chase_ball(self, kicks: int | None = None, oid: str | None = None) -> dict:
+        """Look for a ball (`oid`, else the nearest, preferring one in front), kick it, look for it again ... until
+        stopped, out of sight, or `kicks` times."""
         self.kick_policy()
-        return self._start(ChaseBall(kicks))
+        if oid is not None:
+            kind = (self.memory.objects.get(oid) or self.active.get(oid) or {}).get("kind")
+            if kind is None:
+                raise KeyError(f"no object {oid!r}")
+            if kind not in BALL_KINDS:
+                raise KeyError(f"{oid} is not a ball")
+        return self._start(ChaseBall(kicks, oid))
 
     def look(self, yaw_deg=0.0, pitch_deg=0.0, seconds=5.0) -> dict:
         """Point the head (+ = left, + = down) for a while, standing or walking; then the policy has it back."""

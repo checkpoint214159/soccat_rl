@@ -5,6 +5,19 @@ through tools. The physics is the deployment-rehearsal setup (plain CPU MuJoCo, 
 model, the training's 15–30 ms command delay, a 50 Hz policy), so what works here is what the
 exported ONNX does outside the training simulator.
 
+**Everything with one command** (`start.py` starts what is asked for, watches it, and Ctrl+C stops all of it):
+
+```
+uv run playground/start.py                                   # no options: asks what to start (language model, microphone, camera, mode)
+uv run playground/start.py --listen                          # + the language model: type to the robot in the viewer
+uv run playground/start.py --listen --voice                  # + the microphone
+uv run playground/start.py --listen --camera 0 --copy        # + the laptop camera, starting in copy mode (or --free-play)
+uv run playground/start.py --listen --servo hd1910-feetech --seed 42   # any other option goes to run.py
+```
+
+`--listen` / `--voice` are `llm/agent.py`'s, `--camera N` is `mimic.py`'s (it needs the MediaPipe Python, see "Copying a
+person"). Each program logs to its own file in a folder printed at the start. The separate commands still work:
+
 ```
 uv run playground/run.py                    # browser viewer http://127.0.0.1:8080 + API http://127.0.0.1:8765
 uv run playground/run.py --viewer native    # MuJoCo's own window instead: hold the arrow keys to drive; its keys are listed in the window
@@ -44,6 +57,11 @@ The default policy, `v15-unasked`, walks, sits, pushes and gets up with one netw
 separate crouch-sit policy. Only the crouch sit: the rump sit policy failed its evaluation.
 
 ## Pushing things
+
+**Chasing a ball**: "chase the ball", "play with the big ball", "let's play football" kick a ball, find it again and kick
+it again until you say stop (the **Chase the ball** button, or `chase_ball` in the API, with `id` for a given ball). It
+takes the nearest ball, preferring one in front, and the 14 cm `big_ball` as well as the 6 cm `ball`: the robot stops
+further back from the big one by the difference in radius. Measured: 4 of 4 kicks of the big ball, 1.5-2.3 m each.
 
 "Push the crate" keeps pushing until you say or type **stop** ("stop" acts at once, without waiting for the LLM; the
 Stop button does the same). "Push it a bit" / "push it 50 cm" pushes that far. If the object slips away or the robot
