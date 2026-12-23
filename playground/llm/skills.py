@@ -11,7 +11,8 @@ every generated token costs real time.
     go OBJ       walk up to an object and face it
     push OBJ     walk up to an object and keep pushing it until told to stop
     push OBJ M   walk up to an object and push it M metres forward
-    kick BALL    walk up to a ball and kick it away
+    kick OBJ     walk up to an object (anything it sees) and kick it away
+    chase OBJ    go after an object: kick it, find it, kick it again ... until told to stop (no OBJ: the nearest ball)
     climb        walk up the steps onto the platform; on the platform: down the other side
     face OBJ     turn to face an object (OBJ may also be "person")
     come         walk to the person
@@ -30,19 +31,20 @@ import re
 import urllib.request
 from dataclasses import dataclass, field
 
-VERBS = {"move": 2, "turn": 1, "go": 1, "push": 2, "kick": 1, "face": 1, "come": 0, "say": -1, "stop": 0, "sit": 0, "stand": 0, "wave": 0, "climb": 0,
+VERBS = {"move": 2, "turn": 1, "go": 1, "push": 2, "kick": 1, "chase": 1, "face": 1, "come": 0, "say": -1, "stop": 0, "sit": 0, "stand": 0, "wave": 0, "climb": 0,
          "scan": 0, "home": 0}   # scan, home: only free play uses them
 MAX_MOVE_M, MAX_PUSH_M, MAX_TURN_DEG = 2.0, 3.0, 720.0
 
 # GBNF for llama.cpp (constrains the output to valid lines; object names are checked after parsing)
 GRAMMAR = r'''
 root   ::= line ("\n" line){0,7} "\n"?
-line   ::= move | turn | go | push | kick | face | come | sit | stand | wave | climb | say | stop
+line   ::= move | turn | go | push | kick | chase | face | come | sit | stand | wave | climb | say | stop
 move   ::= "move " ("forward" | "back" | "left" | "right") " " num
 turn   ::= "turn " ("left" | "right") " " num
 go     ::= "go " name
 push   ::= "push " name (" " num)?
 kick   ::= "kick " name
+chase  ::= "chase" (" " name)?
 face   ::= "face " name
 come   ::= "come"
 sit    ::= "sit"
@@ -80,6 +82,18 @@ class ParseError(ValueError):
     pass
 
 
+COLOURS = {"red", "blue", "green", "yellow", "purple", "orange"}
+
+
+def _kind(oid: str) -> str:
+    """'big_ball_red' -> 'big_ball'."""
+    return "_".join(p for p in oid.split("_") if p not in COLOURS)
+
+
+def is_ball(oid) -> bool:
+    return _kind(str(oid)) in ("ball", "big_ball")
+
+
 def resolve_object(word: str, object_ids: list[str]) -> str:
     """Map what the model wrote ('cube_red', 'red_cube', 'red', 'ball') to a known id."""
     w = word.lower().strip(" .,'\"").replace(" ", "_")
@@ -91,6 +105,12 @@ def resolve_object(word: str, object_ids: list[str]) -> str:
     hits = [o for o in object_ids if parts <= set(o.split("_")) or set(o.split("_")) <= parts]
     if len(hits) == 1:
         return hits[0]
+    if len(hits) > 1 and len({_kind(o) for o in hits}) == 1:    # "the ball" and two balls: the nearest (listed first)
+        return hits[0]
+    if len(hits) > 1:                                            # "ball" with ball_red and big_ball_blue: the plain one
+        plain = [o for o in hits if set(_kind(o).split("_")) <= parts]
+        if plain:
+            return plain[0]
     hits = [o for o in object_ids if parts & set(o.split("_"))]
     if len(hits) == 1:
         return hits[0]
@@ -113,6 +133,10 @@ def parse(text: str, object_ids: list[str]) -> list[Step]:
             continue
         toks = rest.split()
         n = VERBS[verb]
+        if verb == "chase":
+            obj = resolve_object("_".join(toks), object_ids) if toks else None
+            steps.append(Step("chase", [obj] if obj else []))
+            continue
         if verb in ("go", "face", "kick"):
             if not toks:
                 raise ParseError(f"{verb} needs an object: {raw!r}")
@@ -155,7 +179,9 @@ def parse(text: str, object_ids: list[str]) -> list[Step]:
 
 
 PUSH_RE = re.compile(r"\b(push\w*|shov\w*|kick\w*|nudg\w*)\b", re.I)
-KICK_RE = re.compile(r"\b(kick\w*|shoot|boot)\b", re.I)
+KICK_RE = re.compile(r"\b(kick\w*|shoot|boot|punt\w*)\b", re.I)
+# keep after a ball: chase it, play football / fetch with it
+CHASE_RE = re.compile(r"\b(chas\w*|fetch|run after|go after|play (with|football|soccer)|dribbl\w*|follow the (big )?ball)\b", re.I)
 KEEP_RE = re.compile(r"\b(keep|continue|carry on|until|don'?t stop|non-?stop|forever)\b", re.I)
 
 
@@ -164,7 +190,7 @@ DONT_STOP_RE = re.compile(r"\b((don'?t|do not|never|without) (stop|give up|quit|
                           r"(even )?if you (fall|trip)|keep (going|trying))\b", re.I)
 
 
-def check_plan(utterance: str, steps: list[Step]) -> list[Step]:
+def check_plan(utterance: str, steps: list[Step], object_ids: list[str] = ()) -> list[Step]:
     """Repair two slips small models make with "push": only walking up to the object, and copying the previous
     distance when asked to keep pushing."""
     if DONT_STOP_RE.search(utterance) and len(steps) > 1 and steps[-1].verb == "stop":
@@ -178,15 +204,27 @@ def check_plan(utterance: str, steps: list[Step]) -> list[Step]:
         i = next((i for i, s in enumerate(steps) if s.verb in ("go", "come", "move")), None)
         if i is not None:
             steps = [*steps[:i], Step("climb"), *steps[i + 1:]]
+    balls = [o for o in object_ids if is_ball(o)]           # nearest first
     out = []
-    for s in steps:                                          # kicks are for balls, everything else is pushed
-        ball = bool(s.args) and str(s.args[0]).startswith("ball")
-        if s.verb == "kick" and not (ball and kicking):
-            s = Step("push", s.args[:1] + ([0.3] if kicking else []))
-        elif s.verb in ("push", "go") and ball and kicking and not any(t.verb == "kick" for t in steps):
+    for s in steps:                     # anything can be kicked; asked to kick, a push or walking up to it is a kick
+        if s.verb == "kick" and not kicking and PUSH_RE.search(utterance):
+            s = Step("push", s.args[:1])                     # "push it" written as a kick
+        elif s.verb in ("push", "go") and s.args and kicking and not any(t.verb == "kick" for t in steps):
             s = Step("kick", s.args[:1])
         out.append(s)
     steps = out
+    # a small model sometimes loops on one line ("go cube_red" eight times): walking up to the same thing again does nothing
+    steps = [s for i, s in enumerate(steps) if not (i and s.verb in ("go", "face", "come", "sit", "stand")
+                                                    and str(s) == str(steps[i - 1]))]
+    chase = CHASE_RE.search(utterance) and not re.search(r"\b(don'?t|do not|stop|quit) (chas|play|fetch)", utterance, re.I)
+    if chase and all(s.verb == "say" for s in steps) and balls:   # "let's play football" answered with "I can't"
+        steps = [Step("chase", [balls[0]])]
+    if chase and not any(s.verb == "chase" for s in steps):    # "chase the ball" read as one kick, a push or walking up to it
+        i = next((i for i, s in enumerate(steps) if s.verb in ("kick", "push", "go") and s.args), None)
+        if i is not None:     # more kicks of it or a stop right after are part of the chase; other steps stay
+            ball = steps[i].args[:1]
+            rest = [t for t in steps[i + 1:] if not (t.verb == "stop" or (t.verb in ("kick", "push", "go") and t.args[:1] == ball))]
+            steps = [*steps[:i], Step("chase", ball), *rest]
     if not PUSH_RE.search(utterance) or STOP_PUSH_RE.search(utterance):
         return steps
     if not any(s.verb in ("push", "kick") for s in steps):
@@ -326,6 +364,11 @@ class PlaygroundExecutor:
                                                               "wait": True, "timeout": 240}, timeout=260)
             elif v == "kick":
                 res = call("POST", "/kick", {"id": a[0], "wait": True, "timeout": 70})
+            elif v == "chase":
+                # last step: until told to stop; with more steps after it, three kicks
+                last = i == len(steps) - 1
+                res = call("POST", "/chase_ball", {"id": a[0] if a else None, "kicks": None if last else 3,
+                                                   "wait": not last, "timeout": 300}, timeout=320)
             elif v == "face":
                 st = self.state()
                 if a[0] == "person":

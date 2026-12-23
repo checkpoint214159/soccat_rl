@@ -107,7 +107,7 @@ def main():
     ap.add_argument("--system", help="file with a system prompt to try instead of planner.SYSTEM")
     ap.add_argument("--out", default=None, help="write per-case results as JSON")
     a = ap.parse_args()
-    be = LlamaServerBackend(a.server, use_grammar=not a.no_grammar, system=Path(a.system).read_text() if a.system else None) if a.server else TransformersBackend(a.model, a.threads, constrained=a.constrained,
+    be = LlamaServerBackend(a.server, use_grammar=not a.no_grammar, system=Path(a.system).read_text() if a.system else SFT_SYSTEM if a.sft else None) if a.server else TransformersBackend(a.model, a.threads, constrained=a.constrained,
                                                                                       system=SFT_SYSTEM if a.sft else None)
     name = (a.server or a.model) + (" +constrained" if a.constrained or (a.server and not a.no_grammar) else "")
     cases = [json.loads(l) for l in open(a.cases) if l.strip()]
@@ -117,10 +117,10 @@ def main():
         if a.no_state:
             st["robot"] = {}
         scene = scene_summary(st)
-        ids = [o["id"] for o in st["objects"]]
+        ids = [o["id"] for o in sorted(st["objects"], key=lambda o: o["relative_to_robot"]["distance_m"])]
         r = be.plan(scene, c["cmd"], ids, previous=c.get("previous"))
         try:
-            steps = check_plan(c["cmd"], parse(r.text, ids))
+            steps = check_plan(c["cmd"], parse(r.text, ids), ids)
             norm = normalise(steps, st)
             valid, ok, err = True, any(matches(steps, e) or matches(norm, e) for e in c["expect"]), ""
         except ParseError as e:

@@ -42,8 +42,8 @@ def interactions(state: dict, home=(0.0, 0.0)) -> dict[str, list[Step]]:
         if state.get("webcam"):
             out["copy what the person does"] = play("mimic", on=True, seconds=COPY_S)
     for o in sorted(state.get("objects", []), key=lambda o: o["relative_to_robot"]["distance_m"]):
-        ball, (px, py) = o["kind"] == "ball", o["position"][:2]
-        off, reach = math.hypot(px - home[0], py - home[1]), BALL_M if o["kind"] == "ball" else REACH_M
+        ball, (px, py) = o["kind"] in ("ball", "big_ball"), o["position"][:2]
+        off, reach = math.hypot(px - home[0], py - home[1]), BALL_M if ball else REACH_M
         if o["relative_to_robot"]["distance_m"] > reach or off > reach or o["kind"] in ("small_cube", "big_box"):   # those slip or jam
             continue
         # near home: straight ahead; further out: back towards it, so that toys do not wander off

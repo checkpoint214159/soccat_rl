@@ -25,6 +25,6 @@
 {"cmd": "tell me how many objects you see", "objects": [["cube_red", 0.5, 0.0], ["ball_blue", 0.9, -0.3], ["cube_green", 1.2, 0.8]], "expect": [["say *"]]}
 {"cmd": "say your name", "objects": [], "expect": [["say *"]]}
 {"cmd": "back up half a metre and then spin around", "objects": [], "expect": [["move -0.5 0", "turn 360"], ["move -0.5 0", "turn 180"], ["move -0.5 0", "turn -180"]]}
-{"cmd": "kick the orange cube really hard", "objects": [["cube_orange", 0.6, 0.0]], "expect": [["push cube_orange *"]]}
+{"cmd": "kick the orange cube really hard", "objects": [["cube_orange", 0.6, 0.0]], "expect": [["kick cube_orange"]]}
 {"cmd": "wander one metre forward then look left", "objects": [], "expect": [["move 1 0", "turn 90"]]}
 {"cmd": "please stop moving right now", "objects": [], "expect": [["stop"]]}
