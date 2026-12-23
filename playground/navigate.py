@@ -178,12 +178,14 @@ class SeenFloor:
     """The floor a search has looked at, `radius` m around where it began, in 10 cm cells."""
 
     STEP, REACH, HALF = 0.1, 1.8, math.radians(20)      # the camera sees wider than this, but only here the walls are known too
+    SETTLE = 0.5                                        # s a view waits, until the sensor has told what stood in it
 
     def __init__(self, centre, radius):
         self.n = int(math.ceil(radius / self.STEP))
         self.lo = np.asarray(centre, float)[:2] - self.n * self.STEP
         g = (np.arange(2 * self.n) + 0.5) * self.STEP - self.n * self.STEP
         self.seen = np.hypot(*np.meshgrid(g, g, indexing="ij")) > radius      # outside: none of its business
+        self.views: list = []                           # (when, from where, which way) not counted yet
 
     def _rays(self, points, at, bearings):
         """-> per ray the cells it sees, up to the first obstacle: index arrays (rays, steps, 2) and a mask."""
@@ -205,6 +207,12 @@ class SeenFloor:
     def mark(self, points, at, yaw):
         i, ok = self._rays(points, at, yaw + np.linspace(-self.HALF, self.HALF, 15))
         self.seen[i[ok][:, 0], i[ok][:, 1]] = True
+
+    def look(self, now, points, at, yaw):
+        """Remember this view, and mark the ones old enough: at first a wall is not in the map, and what is behind it is not seen."""
+        self.views.append((now, tuple(at), yaw))
+        while self.views and now - self.views[0][0] >= self.SETTLE:
+            self.mark(points, *self.views.pop(0)[1:])
 
     def new_from(self, points, at, sectors=18) -> np.ndarray:
         """How much floor would be new (m2), looking from `at` in each of `sectors` directions."""

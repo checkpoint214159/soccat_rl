@@ -74,6 +74,16 @@ def test_seen_floor_stops_at_a_wall():
     assert s.new_from(w, (0, 0))[0] < 0.02 < s.new_from(w, (0, 0))[9]      # ahead is done, behind is not
     assert s.gain(w, (0, 0)) < before and s.gain(w, (1.2, 0)) > 0.2       # behind the wall is not either
 
+def test_seen_floor_waits_for_the_sensor_to_find_the_wall():
+    f = SeenFloor((0, 0), 2.0)
+    behind = tuple(np.floor((np.array([1.3, 0.0]) - f.lo) / f.STEP).astype(int))
+    wall = np.array([(0.8, y) for y in np.arange(-0.6, 0.61, 0.05)])
+    f.look(0.0, np.zeros((0, 2)), (0, 0), 0.0)                   # the first look: the map is still empty
+    for t in np.arange(0.1, 1.0, 0.1):
+        f.look(t, wall, (0, 0), 0.0)
+    assert not f.seen[behind]
+
+
 def test_reweighting_needs_the_length_of_the_way_not_the_crow_flies():
     """A long wall between robot and target: with the distance map the commands lead round its end, with the straight line into it."""
     points, start, goal = wall(-1.0, 0.0, 1.0, 0.0), (0.4, 0.4, 0.0), (0.4, -0.4)

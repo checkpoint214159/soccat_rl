@@ -280,7 +280,7 @@ class Find(Behavior):
         points = sim.map.points(least=1)
         if now - self.t_look >= 0.1:
             self.t_look = now
-            self.floor.mark(points, (x, y), yaw)
+            self.floor.look(now, points, (x, y), yaw)
         oid = self._found(sim)
         if oid is not None and self.params["found"] != oid:
             self.params["found"] = oid
