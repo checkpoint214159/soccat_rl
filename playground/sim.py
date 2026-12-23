@@ -262,6 +262,8 @@ class PushObject(Behavior):
     moving it). distance = None: keep pushing until stopped; a fall only interrupts it (get up, line up, go on)."""
 
     CONTACT = 0.085   # trunk centre to the front of the shell / feet (m) when the object touches
+    FOOT_Y, LOW = 0.035, 0.02   # a thing lower than LOW (half size) goes in front of one foot, FOOT_Y to the side:
+                                # between the feet they step over it
 
     def __init__(self, sim: "SimCore", oid: str, distance: float | None, direction: float, speed=0.2,
                  retries=6):
@@ -282,6 +284,7 @@ class PushObject(Behavior):
         self.speed, self.retries, self.tries = speed, retries, 0
         self.phase, self.waypoint = "approach", None
         self.checks, self.t_verify, self.t_approach = 0, 0.0, None
+        self.lane = 0.0 if self.half >= self.LOW else None     # where the object should be, robot frame left (m)
 
     def _obj(self, sim):
         try:
@@ -306,18 +309,23 @@ class PushObject(Behavior):
         """The robot fell: start over from lining up once it is back on its feet."""
         self.phase, self.waypoint, self.t_approach = "approach", None, None
 
-    def _goto(self, sim, tx, ty, heading):
+    def _goto(self, sim, tx, ty, heading, tol=0.03):
         x, y, yaw = sim.robot_xy_yaw()
         dx, dy = tx - x, ty - y
         c, s = math.cos(yaw), math.sin(yaw)
         fx, ly = c * dx + s * dy, -s * dx + c * dy
         dist, bearing = math.hypot(fx, ly), math.atan2(ly, fx)
-        if dist < 0.03:
+        if dist < tol:
             return None, dist
-        if abs(bearing) > 0.6 and dist > 0.12:
+        near_behind = fx < -0.03 and dist < 0.3            # a little way back: step back, don't turn round (it dithered)
+        if abs(bearing) > 0.6 and dist > 0.12 and not near_behind:
             return np.array([0, 0, np.clip(2.0 * bearing, -0.8, 0.8)], np.float32), dist
-        vx, vy = float(np.clip(1.5 * fx, -0.1, 0.18)), float(np.clip(1.5 * ly, -0.1, 0.1))
-        wz = float(np.clip(1.5 * bearing, -0.6, 0.6)) if dist > 0.12 else float(np.clip(1.5 * wrap(heading - yaw), -0.6, 0.6))
+        vx, vy = float(np.clip(1.5 * fx, -0.15, 0.18)), float(np.clip(1.5 * ly, -0.12, 0.12))
+        sp = math.hypot(vx, vy)
+        if 0 < sp < MIN_SPEED + 0.01:                   # the walker stands still on less than MIN_SPEED
+            vx, vy = vx * (MIN_SPEED + 0.01) / sp, vy * (MIN_SPEED + 0.01) / sp
+        wz = float(np.clip(1.5 * bearing, -0.6, 0.6)) if dist > 0.12 and not near_behind \
+            else float(np.clip(1.5 * wrap(heading - yaw), -0.6, 0.6))
         return np.array([vx, vy, wz], np.float32), dist
 
     def command(self, sim):
@@ -361,13 +369,15 @@ class PushObject(Behavior):
                 if self.tries > self.retries:
                     self.finish("failed", f"could not line up behind the object; pushed {progress:.2f} m")
                 return np.zeros(3, np.float32)
-            behind = o - dvec * back
+            if self.lane is None:                       # small thing: the foot on the side the robot comes from
+                self.lane = self.FOOT_Y * (1.0 if float((r - o) @ self.n) <= 0 else -1.0)
+            behind = o - dvec * back - self.n * self.lane
             ahead = float((r - o) @ dvec)               # > 0: robot is on the far side, walk around
             side = float((r - o) @ self.n)
             if self.waypoint is None and ahead > -0.05:
                 self.waypoint = o + self.n * (1 if side >= 0 else -1) * (back + 0.03) - dvec * 0.03
-            if self.waypoint is not None:
-                cmd, dist = self._goto(sim, *self.waypoint, push_dir)
+            if self.waypoint is not None:          # only a way round: near enough is enough (it coasts 2-6 cm)
+                cmd, dist = self._goto(sim, *self.waypoint, push_dir, tol=0.07)
                 if cmd is not None:
                     return cmd
                 self.waypoint = None
@@ -388,7 +398,8 @@ class PushObject(Behavior):
         c, s = math.cos(yaw), math.sin(yaw)
         rel = o - r
         fx, ly = c * rel[0] + s * rel[1], -s * rel[0] + c * rel[1]
-        if fx < 0.02 or fx > self.half + self.CONTACT + 0.14 or abs(ly) > self.half + 0.06:
+        lane = self.lane or 0.0
+        if fx < 0.02 or fx > self.half + self.CONTACT + 0.14 or abs(ly - lane) > self.half + 0.06:
             self.tries += 1
             if self.tries > self.retries:
                 self.finish("failed", f"lost the object {self.tries} times; pushed {progress:.2f} m")
@@ -396,8 +407,8 @@ class PushObject(Behavior):
             self.phase = "approach"
             sim.log(f"push: object slipped (forward {fx:.2f} m, left {ly:+.2f} m), lining up again")
             return np.zeros(3, np.float32)
-        wz = float(np.clip(2.0 * wrap(push_dir - yaw) + 1.5 * ly, -0.5, 0.5))
-        vy = float(np.clip(1.2 * ly, -0.08, 0.08))
+        wz = float(np.clip(2.0 * wrap(push_dir - yaw) + 1.5 * (ly - lane), -0.5, 0.5))
+        vy = float(np.clip(1.2 * (ly - lane), -0.08, 0.08))
         return np.array([self.speed, vy, wz], np.float32)
 
 

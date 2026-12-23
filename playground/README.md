@@ -68,8 +68,9 @@ Stop button does the same). "Push it a bit" / "push it 50 cm" pushes that far. I
 falls, it lines up again and carries on. Without the LLM: **Keep pushing the nearest** in the objects folder.
 
 Bigger props: `crate` (16 cm, 150 g), `big_crate` (20 cm, 250 g), `big_ball` (14 cm, 60 g). Props slide with friction
-0.35 (it was 1.0). Measured over 45-60 s: big_crate 12-17 cm/s, balls 15-30, crate 1-16 (it sometimes slips off), 5 cm
-cube 1-20, 10 cm big_box about 1 (it jams under the belly), 3 cm small_cube about 1 (slips between the feet).
+0.35 (it was 1.0). Pushing until stopped, 40 s from three starts each: crate, big_crate and the 5 cm cube 15-16 cm/s, balls
+7-10, big_box 2-9 (it wedges under the front of the shell and the feet knock it aside; then the robot lines up again),
+3 cm small_cube about 3 (it is pushed in front of one foot: between the feet they step over it).
 
 ## After a fall: get up instead of reset
 
