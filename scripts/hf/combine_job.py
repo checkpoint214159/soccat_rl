@@ -32,7 +32,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -qq -y --no-install-recommends git curl ca-certificates xz-utils >/dev/null
 curl -LsSf https://astral.sh/uv/0.11.30/install.sh | sh >/dev/null
-export PATH="/root/.local/bin:$PATH" UV_LINK_MODE=copy MUJOCO_GL=egl WANDB_MODE=disabled
+export PATH="/root/.local/bin:$PATH" UV_LINK_MODE=copy WANDB_MODE=disabled   # no MUJOCO_GL: nothing renders, and the image has no EGL
 mkdir -p /work && cd /work && tar -xzf "/src/$SRC_TARBALL"
 echo "[job] source $GIT_SHA; uv sync"
 uv sync --no-progress
