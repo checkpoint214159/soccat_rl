@@ -24,22 +24,24 @@ HERE = Path(__file__).resolve().parent
 IMAGE = "pytorch/pytorch:2.14.1-cuda12.6-cudnn9-runtime"
 BOOTSTRAP = r"""
 set -euo pipefail
-export DEBIAN_FRONTEND=noninteractive PIP_ROOT_USER_ACTION=ignore PYTHONUNBUFFERED=1
+export DEBIAN_FRONTEND=noninteractive PIP_ROOT_USER_ACTION=ignore PYTHONUNBUFFERED=1 PIP_BREAK_SYSTEM_PACKAGES=1
+PY=$(command -v python || command -v python3)
+echo "[job] python $PY"
 apt-get update -qq
 apt-get install -qq -y --no-install-recommends git cmake build-essential ca-certificates >/dev/null
-pip install -q "transformers>=5" accelerate sentencepiece
+$PY -m pip install -q "transformers>=5" accelerate sentencepiece flash-linear-attention   # fast path for Qwen3.5's linear attention
 mkdir -p /work/out && cd /work && tar -xzf "/src/$SRC_TARBALL"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
-python -c "import torch, transformers; print('[job] torch', torch.__version__, 'transformers', transformers.__version__)"
+$PY -c "import torch, transformers; print('[job] torch', torch.__version__, 'transformers', transformers.__version__)"
 ( git clone -q --depth 1 https://github.com/ggml-org/llama.cpp /work/llama.cpp && cd /work/llama.cpp \
   && cmake -B build -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_SERVER=OFF >/dev/null \
   && cmake --build build --target llama-quantize -j 8 >/dev/null && echo "[job] llama-quantize built" ) > /work/out/llama-build.log 2>&1 &
 BUILD=$!
 echo "[job] train_sft.py $SFT_ARGS"
-eval python train_sft.py $SFT_ARGS --out /work/hf 2>&1 | tee /work/out/train.log
+eval $PY train_sft.py $SFT_ARGS --out /work/hf 2>&1 | tee /work/out/train.log
 wait $BUILD || { cat /work/out/llama-build.log; exit 1; }
-pip install -q /work/llama.cpp/gguf-py
-python - <<'PY'
+$PY -m pip install -q /work/llama.cpp/gguf-py
+$PY - <<'PY'
 import os, shutil
 from huggingface_hub import snapshot_download
 src = snapshot_download(os.environ["BASE_MODEL"], allow_patterns=["*.json", "*.jinja", "*.txt"])
@@ -47,10 +49,10 @@ for f in os.listdir(src):      # tokenizer / chat template files the save may ha
     if not os.path.exists(os.path.join("/work/hf", f)) and not f.startswith("model.safetensors"):
         shutil.copy(os.path.join(src, f), "/work/hf")
 PY
-python /work/llama.cpp/convert_hf_to_gguf.py /work/hf --outtype f16 --outfile /work/model-f16.gguf 2>&1 | tail -3
+$PY /work/llama.cpp/convert_hf_to_gguf.py /work/hf --outtype f16 --outfile /work/model-f16.gguf 2>&1 | tail -3
 /work/llama.cpp/build/bin/llama-quantize /work/model-f16.gguf "/work/out/$GGUF_NAME" Q4_0 2>&1 | tail -2
 echo "$BASE_MODEL $SFT_ARGS" > /work/out/trained-from.txt
-python -c "
+$PY -c "
 import os
 from huggingface_hub import HfApi
 HfApi().upload_folder(folder_path='/work/out', repo_id=os.environ['OUT_REPO'], repo_type='model')

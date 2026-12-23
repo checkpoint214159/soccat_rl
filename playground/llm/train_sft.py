@@ -108,7 +108,7 @@ def main():
             opt.step()
             sched.step()
             opt.zero_grad(set_to_none=True)
-            if step % 25 == 0:
+            if step % 25 == 0 or step < 6:
                 print(f"step {step}/{steps} loss {loss.item():.4f} {time.time() - t0:.0f}s", flush=True)
             if step % 200 == 0 and val:
                 print(f"step {step} validation loss {val_loss():.4f}", flush=True)

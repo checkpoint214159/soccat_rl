@@ -107,7 +107,7 @@ def main():
     ap.add_argument("--system", help="file with a system prompt to try instead of planner.SYSTEM")
     ap.add_argument("--out", default=None, help="write per-case results as JSON")
     a = ap.parse_args()
-    be = LlamaServerBackend(a.server, use_grammar=not a.no_grammar, system=Path(a.system).read_text() if a.system else None) if a.server else TransformersBackend(a.model, a.threads, constrained=a.constrained,
+    be = LlamaServerBackend(a.server, use_grammar=not a.no_grammar, system=Path(a.system).read_text() if a.system else SFT_SYSTEM if a.sft else None) if a.server else TransformersBackend(a.model, a.threads, constrained=a.constrained,
                                                                                       system=SFT_SYSTEM if a.sft else None)
     name = (a.server or a.model) + (" +constrained" if a.constrained or (a.server and not a.no_grammar) else "")
     cases = [json.loads(l) for l in open(a.cases) if l.strip()]
