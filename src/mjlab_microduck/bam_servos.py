@@ -105,6 +105,37 @@ def vectorize_parameters(
         parameter.value = convert(values)
 
 
+def limit_supply_current(model: Model, amps: float) -> Model:
+    """Cap each servo's supply current at ``amps`` in the firmware, by lowering the duty cycle.
+
+    The XL330 senses current on its supply side, so this is the current a register value
+    in mA refers to. It is BAM's model of ROBOTIS's V4 "impact guard" firmware, put on a servo
+    fitted without a limit (``xl330``): the fitted motor and friction parameters are kept.
+    That bounds the electrical power each servo takes (``amps`` x supply voltage), using its exact
+    present speed: a servo that is pushed backwards stays under the cap here, while a real one,
+    with a late speed reading, can briefly exceed it.
+    It replaces the plain model's 1.75 A phase-current limit. The factory firmware ignores
+    Current Limit in position control mode: there the cap needs that firmware or the
+    current-based position mode.
+    """
+    from bam.dynamixel.actuator import XL330Actuator, XL330SupplyCurrentLimitedActuator
+
+    if amps <= 0:
+        raise ValueError(f"supply current limit must be positive, not {amps}")
+    old = model.actuator
+    if not isinstance(old, XL330Actuator):
+        raise TypeError(f"supply current limit: only the XL330 is modelled, not {type(old).__name__}")
+    values = {k: p.value for k, p in model.get_parameters().items()}
+    new = XL330SupplyCurrentLimitedActuator(old.testbench_class)
+    new.vin, new.kp, new.error_gain, new.max_pwm, new.backend = old.vin, old.kp, old.error_gain, old.max_pwm, old.backend
+    model.set_actuator(new)
+    for k, p in model.get_parameters().items():
+        if k in values:
+            p.value = values[k]
+    model.current_limit.value = float(amps)
+    return model
+
+
 def describe(joint_names: Sequence[str], motor_names: Sequence[str]) -> str:
     groups: dict[str, list[str]] = {}
     for joint, motor in zip(joint_names, motor_names):

@@ -22,6 +22,10 @@ sag from its own joints' torques, so splitting the joints into two groups would
 give them two uncorrelated batteries each seeing only part of the load. Instead
 every BAM parameter becomes a per-joint ``(J,)`` tensor, which the control law,
 torque equation and friction budget already broadcast over ``(N, J)``.
+
+It also measures the current all servos draw from the supply (``supply_current``, and its peak over the
+physics steps since ``pop_supply_current_peak``), for tasks that price it (tasks/soccat_power.py), and can
+cap it per servo (``supply_current_limit``).
 """
 
 from __future__ import annotations
@@ -43,6 +47,12 @@ class FrictionDRBamActuator(BamActuator):
     def __init__(self, cfg, entity, target_ids, target_names) -> None:
         super().__init__(cfg, entity, target_ids, target_names)
         self._joint_models = None
+        self.supply_current: torch.Tensor | None = None       # (N,) A, all servos, last physics step
+        self.supply_current_peak: torch.Tensor | None = None  # (N,) A, since pop_supply_current_peak
+        if cfg.supply_current_limit is not None:
+            if cfg.per_joint_motors:
+                raise ValueError("supply_current_limit applies to one servo model on every joint: drop per_joint_motors")
+            bam_servos.limit_supply_current(self._bam_model, cfg.supply_current_limit)
         if not cfg.per_joint_motors:
             return
         carrier, joint_models, motor_names = bam_servos.resolve_joint_models(
@@ -80,6 +90,8 @@ class FrictionDRBamActuator(BamActuator):
         # kp_scale is (num_envs, 1); mirror it for a per-env friction multiplier.
         self.friction_scale = torch.ones_like(self.kp_scale)
         self.default_friction_scale = self.friction_scale.clone()
+        self.supply_current = torch.zeros(self.kp_scale.shape[0], device=device)
+        self.supply_current_peak = torch.zeros_like(self.supply_current)
 
         if self._joint_models is None:
             return
@@ -94,6 +106,22 @@ class FrictionDRBamActuator(BamActuator):
             "[FrictionDRBamActuator] per-joint servo models: "
             + bam_servos.describe(self._target_names, self._joint_motor_names)
         )
+
+    def compute(self, cmd: ActuatorCmd) -> torch.Tensor:
+        torque = super().compute(cmd)
+        # Per servo: phase current I = torque / kt, voltage across it V = I R + kt w, supply current V I / vin.
+        # Braking servos feed the others, but nothing flows back into the regulator.
+        kt, r = self._bam_model.kt.value, self._bam_model.R.value
+        amps = torque / kt
+        power = (amps * r + kt * cmd.vel * self.kd_scale) * amps
+        self.supply_current = (power / self._bam_model.actuator.vin).sum(dim=-1).clamp(min=0.0).detach()
+        self.supply_current_peak = torch.maximum(self.supply_current_peak, self.supply_current)
+        return torque
+
+    def pop_supply_current_peak(self) -> torch.Tensor:
+        """Highest supply current (A, all servos) of each env since the last call. One reader per env step."""
+        peak, self.supply_current_peak = self.supply_current_peak, torch.zeros_like(self.supply_current)
+        return peak
 
     def _compute_friction_budget(
         self,
@@ -136,9 +164,13 @@ class FrictionDRBamActuatorCfg(BamActuatorCfg):
     Target joints whose name fully matches a regex use that motor's parameters
     (same ``model`` variant, e.g. m6) instead of ``motor_name``'s; the last
     matching entry wins. Empty: every joint uses ``motor_name``.
+
+    ``supply_current_limit``: firmware cap on each servo's supply current, A
+    (bam_servos.limit_supply_current). None: no cap.
     """
 
     per_joint_motors: tuple[tuple[str, str], ...] = ()
+    supply_current_limit: float | None = None
 
     def build(self, entity, target_ids, target_names) -> FrictionDRBamActuator:
         return FrictionDRBamActuator(self, entity, target_ids, target_names)

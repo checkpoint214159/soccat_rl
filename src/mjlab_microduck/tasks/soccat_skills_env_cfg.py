@@ -45,6 +45,7 @@ from mjlab_microduck.tasks import mdp as microduck_mdp
 from mjlab_microduck.tasks import microduck_sitstand_env_cfg as md_sit
 from mjlab_microduck.tasks import microduck_standup_env_cfg as md_up
 from mjlab_microduck.tasks.soccat_commands import apply_soccat_commands, use_posture_command
+from mjlab_microduck.tasks.soccat_power import add_power_costs
 
 SC_LEGS = list(range(10))
 SC_REST = list(range(10, 16))  # neck_yaw, head_pitch, 4 arm joints: rest pose 0
@@ -190,6 +191,7 @@ def make_soccat_sitstand_env_cfg(sit_pose: str = "crouch_sit", play: bool = Fals
     gs["sitting_joint_overrides"] = sit
     gs["sitting_z_min"], gs["sitting_z_max"] = sit_z + 0.003, sit_z + 0.015
     gs["standing_z_min"], gs["standing_z_max"] = stand_z, stand_z + 0.008
+    add_power_costs(cfg, start=1500, play=play)
     return cfg
 
 
@@ -228,4 +230,5 @@ def make_soccat_standup_env_cfg(play: bool = False):
     gs["sitting_z_min"], gs["sitting_z_max"] = sit_z, sit_z + 0.02
     gs["standing_z_min"], gs["standing_z_max"] = STAND_Z, STAND_Z + 0.008
     gs["prone_z_min"], gs["prone_z_max"] = 0.07, 0.11  # SoCCat lies with its trunk ~60-70 mm up
+    add_power_costs(cfg, start=2500, play=play)    # after face-up, the last spawn, has come in
     return cfg

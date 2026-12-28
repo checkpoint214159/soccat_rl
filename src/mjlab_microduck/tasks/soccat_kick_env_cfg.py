@@ -15,6 +15,7 @@ from mjlab.managers.scene_entity_config import SceneEntityCfg
 
 from mjlab_microduck.tasks import mdp as microduck_mdp
 from mjlab_microduck.tasks import microduck_ball_kick_env_cfg as md_kick
+from mjlab_microduck.tasks.soccat_power import add_power_costs
 from mjlab_microduck.tasks.soccat_rise_env_cfg import blown_up, firm_contacts
 from mjlab_microduck.tasks.soccat_skills_env_cfg import SC_REST, STAND_Z, _soccatify
 
@@ -61,4 +62,5 @@ def make_soccat_kick_env_cfg(play: bool = False):
     p = cfg.events["reset_ball"].params
     p["offset"], p["noise_xy"], p["ball_radius"] = BALL_OFFSET, BALL_NOISE, BALL_R
     cfg.terminations["blown_up"] = TerminationTermCfg(func=blown_up, time_out=False, params={})
+    add_power_costs(cfg, start=1200, play=play)
     return firm_contacts(cfg)

@@ -98,12 +98,16 @@ def make_env_cfg(impacts=False, stairs=False):
 
 def set_supply(cfg, lo: float, hi: float, floor: float):
     """Servo supply voltage for this run: each robot gets one in [lo, hi], sagging under load down to `floor` at most.
-    The default (Microduck's 2S battery, 6.5-8.2 V, never below 6.0) is far above what an XL330 is rated for (5 V)."""
+    The default is the robot cfg's (soccat_v15_constants: a 5 V supply)."""
+    return set_actuators(cfg, "--supply", vin_range=(lo, hi), vin_min=floor)
+
+
+def set_actuators(cfg, flag: str, **fields):
     robot = cfg.scene.entities["robot"]
-    acts = tuple(replace(x, vin_range=(lo, hi), vin_min=floor) if getattr(x, "vin_range", None) is not None else x
-                 for x in robot.articulation.actuators)
-    if acts == tuple(robot.articulation.actuators):
-        raise ValueError("no BAM actuator with a voltage range on the robot: --supply would do nothing")
+    ours = [getattr(x, "vin_range", None) is not None for x in robot.articulation.actuators]
+    if not any(ours):
+        raise ValueError(f"no BAM actuator with a voltage range on the robot: {flag} would do nothing")
+    acts = tuple(replace(x, **fields) if mine else x for x, mine in zip(robot.articulation.actuators, ours))
     cfg.scene.entities = {**cfg.scene.entities, "robot": replace(robot, articulation=replace(robot.articulation, actuators=acts))}
     return cfg
 
@@ -342,8 +346,11 @@ def train(a):
     cfg = make_env_cfg(impacts=a.ppo, stairs=a.stairs)
     if a.supply:
         cfg = set_supply(cfg, *a.supply)
-    print("servo supply:", [(x.vin_range, x.vin_min) for x in cfg.scene.entities["robot"].articulation.actuators
-                            if getattr(x, "vin_range", None) is not None], flush=True)
+    if a.servo_current_limit is not None:
+        cfg = set_actuators(cfg, "--servo-current-limit", supply_current_limit=a.servo_current_limit or None)
+    print("servo supply, current limit:", [(x.vin_range, x.vin_min, x.supply_current_limit)
+                                          for x in cfg.scene.entities["robot"].articulation.actuators
+                                          if getattr(x, "vin_range", None) is not None], flush=True)
     cfg.scene.num_envs, cfg.seed = a.envs, a.seed
     env = ManagerBasedRlEnv(cfg, device=a.device)
     dev, n, dt = env.device, env.num_envs, env.step_dt
@@ -631,8 +638,11 @@ if __name__ == "__main__":
     ap.add_argument("--head-practice", type=float, default=0.0, help="share of the upright time with the head moved from outside")
     ap.add_argument("--start-practice", type=float, default=0.0, help="share of the walking time spent starting from standstill")
     ap.add_argument("--supply", type=float, nargs=3, metavar=("LO", "HI", "FLOOR"),
-                    help="servo supply voltage: per-robot range and the lowest it sags to, e.g. 4.5 5.2 4.0 for 5 V XL330s "
-                         "(default: the robot cfg's 6.5 8.2 6.0)")
+                    help="servo supply voltage: per-robot range and the lowest it sags to, "
+                         "e.g. 6.5 8.2 6.0 for the battery the policies up to 2026-12-22 trained on (default: the robot cfg's 4.5 5.0 4.5)")
+    ap.add_argument("--servo-current-limit", type=float, metavar="A",
+                    help="firmware cap on each servo's supply current; 0 = no cap; the robot must run the same one (default: the robot cfg's 0.6)")
+    ap.add_argument("--supply-weight", type=float, default=0.05, help="--ppo: price of the servos drawing more than 4 A together, per A and s")
     ap.add_argument("--moved-speed-gain", type=float, default=1.0, help="--ppo: speed reward times this while arms or head are moved")
     for k, v in dict(iters=3000, envs=4096, steps=32, keep=6, warm=100, seed=1, log_every=25, save_every=250).items():
         ap.add_argument(f"--{k.replace('_', '-')}", type=int, default=v)

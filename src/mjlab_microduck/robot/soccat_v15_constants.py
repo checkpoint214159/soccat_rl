@@ -47,10 +47,14 @@ SOCCAT_V15_MASS_KG = 0.9416  # mj_getTotalmass of robot_soccat.xml (tail, infill
 # scripts/infer_policy.py for a policy trained with this config, and give it its own gain in the pack before the robot runs it.
 SOCCAT_V15_KP_FW = 590.0
 # Servo supply: 5 V from a regulated power hub (microduck: straight from a 2S battery, 6.5-8.2 V). ROBOTIS rates the
-# XL330-M288-T at 3.7-6.0 V, 5.0 V recommended. The range is +-5 % regulator tolerance (assumed: the hub is not chosen
-# yet); the load-dependent sag comes on top, down to the floor.
-SOCCAT_V15_VIN_RANGE = (4.75, 5.25)
+# XL330-M288-T at 3.7-6.0 V, 5.0 V recommended. Each robot in training gets one supply from this range, for a supply that
+# dips below 5 V, and the load-dependent sag stops at the floor. The range is a suggestion, not a measurement.
+SOCCAT_V15_VIN_RANGE = (4.5, 5.0)
 SOCCAT_V15_VIN_MIN = 4.5
+# Firmware cap on each servo's supply current, A (None = no cap). 0.6 is the agreed starting value; it has not been measured
+# on a real servo. Training and the robot's firmware must use the same one. Policies up to 2026-12-28 were trained without a
+# cap: run them without. How the cap is modelled: bam_servos.limit_supply_current.
+SOCCAT_V15_SUPPLY_CURRENT_LIMIT_A: float | None = 0.6
 
 
 def get_soccat_v15_spec() -> mujoco.MjSpec:
@@ -86,7 +90,8 @@ SOCCAT_V15_WALK_COLLISION = CollisionCfg(
 )
 
 _V15_BAM_KWARGS = {**_BAM_ACTUATOR_KWARGS, "kp_fw": SOCCAT_V15_KP_FW, "per_joint_motors": (),  # all plastic
-                   "vin_range": SOCCAT_V15_VIN_RANGE, "vin_min": SOCCAT_V15_VIN_MIN}
+                   "vin_range": SOCCAT_V15_VIN_RANGE, "vin_min": SOCCAT_V15_VIN_MIN,
+                   "supply_current_limit": SOCCAT_V15_SUPPLY_CURRENT_LIMIT_A}
 soccat_v15_actuators = FrictionDRBamActuatorCfg(**_V15_BAM_KWARGS)
 
 SOCCAT_V15_WALK_ROBOT_CFG = EntityCfg(

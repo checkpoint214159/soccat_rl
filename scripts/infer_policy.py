@@ -62,7 +62,7 @@ BAM_STIFF_SOLREF_FRICTION = (-5.0e4, -2.0e2)
 BAM_STIFF_SOLIMP_FRICTION = (0.99, 0.9999, 0.001, 0.5, 2.0)
 
 
-def load_bam_model(kp_fw: float, vin: float, max_current):
+def load_bam_model(kp_fw: float, vin: float, max_current, supply_current_limit=None):
     """Build the BAM M6 model + XL330 voltage-controlled actuator."""
     from bam.model import load_model
     bam_model = load_model(motor_name=BAM_MOTOR_NAME, model=BAM_MODEL)
@@ -72,6 +72,9 @@ def load_bam_model(kp_fw: float, vin: float, max_current):
     # None removed the limit and made every joint up to 50% stronger than the trained (and the real) servo.
     if max_current and max_current > 0:
         bam_model.actuator.max_current = max_current
+    if supply_current_limit:   # firmware cap on each servo's supply current, as the training cfg's supply_current_limit
+        from mjlab_microduck.bam_servos import limit_supply_current
+        limit_supply_current(bam_model, supply_current_limit)
     return bam_model
 
 
@@ -1344,6 +1347,9 @@ def main():
     parser.add_argument("--kp-fw", type=float, default=None,
                         help=f"BAM firmware P-gain. Default: the robot spec's (Microduck {BAM_KP_FW:g}; "
                              "SoCCat v1.5 400, from its model).")
+    parser.add_argument("--supply-current-limit", type=float, default=None, metavar="A",
+                        help="BAM firmware cap on each servo's supply current (default: none), for a policy "
+                             "trained with one (SoCCat v1.5's training cfg: 0.6).")
     parser.add_argument("--current-limit", type=float, default=0.0,
                         help="XL330 firmware current limit [A]. With BAM this is the duty-cycle "
                              "limiter of the voltage model (as bam models it); with --no-bam the "
@@ -1436,7 +1442,7 @@ def main():
         # --vin-drop-gain (training samples them per env).
         if args.kp_fw is None:
             args.kp_fw = robot_spec.kp_fw
-        bam_model = load_bam_model(args.kp_fw, args.vin, args.current_limit)
+        bam_model = load_bam_model(args.kp_fw, args.vin, args.current_limit, args.supply_current_limit)
         vin_drop_gain = args.vin_drop_gain if args.vin_drop_gain > 0 else None
         model, data, bam_ctrl, _bam_names = load_mujoco_with_bam(
             xml_path, bam_model, 0.005, vin_drop_gain, BAM_VIN_MIN,

@@ -26,6 +26,7 @@ from mjlab_microduck.tasks.microduck_velocity_env_cfg import (
     make_microduck_velocity_env_cfg,
 )
 from mjlab_microduck.tasks.soccat_commands import apply_soccat_commands
+from mjlab_microduck.tasks.soccat_power import add_power_costs
 
 SOCCAT_HEAD_BODY_NAMES = ("neck_yaw", "head_pitch")
 
@@ -58,6 +59,8 @@ def make_soccat_velocity_env_cfg(play: bool = False, rough: bool = False, varian
             "robot", body_names=SOCCAT_HEAD_BODY_NAMES
         )
 
+    if variant.startswith("v15"):   # 5 V supply; fine-tunes of a finished walker (quiet arms, stairs) start with the costs in full
+        add_power_costs(cfg, start=1000, play=play)
     return cfg
 
 

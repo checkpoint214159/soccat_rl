@@ -209,7 +209,7 @@ def test_soccat_v15_gain_keeps_the_stiffness_todays_walkers_trained_with():
     from mjlab_microduck.robot.specs import get_spec
     for cfg in (SOCCAT_V15_WALK_ROBOT_CFG, SOCCAT_V15_GROUND_ROBOT_CFG):
         a = cfg.articulation.actuators[0]
-        assert a.kp_fw * sum(a.vin_range) / 2 == pytest.approx(400 * 7.4, rel=0.01)
+        assert a.kp_fw * 5.0 == pytest.approx(400 * 7.4, rel=0.01)
     assert get_spec("soccat@v1.5").kp_fw == 400.0
 
 
@@ -218,5 +218,6 @@ def test_soccat_v15_trains_at_5_v():
     from mjlab_microduck.robot.soccat_v15_constants import SOCCAT_V15_GROUND_ROBOT_CFG, SOCCAT_V15_WALK_ROBOT_CFG
     for cfg in (SOCCAT_V15_WALK_ROBOT_CFG, SOCCAT_V15_GROUND_ROBOT_CFG):
         a = cfg.articulation.actuators[0]
-        assert a.vin_range[0] < 5.0 < a.vin_range[1] <= 6.0 and a.vin_min < a.vin_range[0]
+        assert a.vin_range == (4.5, 5.0) and a.vin_min == 4.5
+        assert a.supply_current_limit == 0.6           # agreed starting value, not measured on a servo yet
     assert duck.vin_range == (6.5, 8.2) and duck.vin_min == 6.0

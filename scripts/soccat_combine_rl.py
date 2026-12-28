@@ -3,8 +3,9 @@
 Copying alone stops at the teachers' level. Here every iteration is a PPO update on rewards, then a copying pass with its own
 optimizer. The walker's pull fades to --anchor-end so that rewards can move the walk away from it (Microduck: no pull at all
 loses skills); sitting and getting up keep theirs. The rewards cover what the teachers are bad at: the asked speed (also
-backwards), staying up when shoved, short falls, and motor torque above the gear-wear limit. Being down never pays: the
-get-up rewards are differences (rising pays, falling costs), plus a price per fall and per second on the floor."""
+backwards), staying up when shoved, short falls, motor torque above the gear-wear limit, and many motors drawing current
+at once. Being down never pays: the get-up rewards are differences (rising pays, falling costs), plus a price per fall and
+per second on the floor."""
 import math
 
 import torch
@@ -95,10 +96,12 @@ class Rl:
 
     def reward(self, cmd, v, wz, z, cos, down, walking, fell, act):
         """Per step; cmd = what the student was asked for; walking = up and neither sitting nor changing posture."""
+        from mjlab_microduck.tasks.soccat_power import supply_current_excess
         from mjlab_microduck.tasks.soccat_rise_env_cfg import IMPACTS, impact_excess
         a, p = self.a, self.prev
         w = walking.float()
         torque = torch.nan_to_num(self.robot.data.actuator_force, nan=0.0).abs()
+        excess = supply_current_excess(self.env)              # A, all servos together
         ramp = 1.0 if a.resume else min(1.0, self.it / 500)
         zc, zp = z.clamp(0.03, 0.115), p["z"].clamp(0.03, 0.115)
         r = {
@@ -109,6 +112,7 @@ class Rl:
             "fall": -2.0 * fell.float(),                       # more than "rising" can pay back (15 x 0.055 = 0.8)
             "on_floor": -0.5 * down.float() * self.dt,
             "gears": -a.gear_weight * (0.2 + 0.8 * ramp) * (torque - GEAR_NM).clamp(min=0.0).sum(1) * self.dt,
+            "amps": -a.supply_weight * (0.2 + 0.8 * ramp) * excess * self.dt,
             "impact": a.impact_weight * (0.2 + 0.8 * ramp) * self.dt * sum(
                 w * impact_excess(self.env, f"{k}_floor", free) for k, (_, free, w) in IMPACTS.items()),
             "jerky": -0.05 * ((act - p["act"]) ** 2).sum(1) * self.dt,

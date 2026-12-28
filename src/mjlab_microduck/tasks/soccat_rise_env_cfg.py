@@ -31,6 +31,7 @@ from mjlab_microduck.robot.soccat_v15_constants import (
     SOCCAT_V15_DIR, SOCCAT_V15_MASS_KG, SOCCAT_V15_STRICT_COLLISION, SOCCAT_V15_POSE_PITCH, SOCCAT_V15_POSE_Z, SOCCAT_V15_POSES)
 from mjlab_microduck.tasks import mdp as microduck_mdp
 from mjlab_microduck.tasks.soccat_mimic import ramp_weights
+from mjlab_microduck.tasks.soccat_power import add_power_costs
 from mjlab_microduck.tasks.soccat_skills_env_cfg import make_soccat_standup_env_cfg
 
 STAND_Z = SOCCAT_V15_POSE_Z["stand"]
@@ -239,6 +240,7 @@ def make_soccat_rise_env_cfg(play: bool = False, assist: bool = True, firm: bool
         {"step": s * 24, "weight": w} for s, w in ((0, -0.02), (2000, -0.05), (3000, -0.1), (4000, -0.2), (5000, -0.4))]
     for st, it in zip(cfg.curriculum["push_magnitude"].params["push_stages"], (0, 3500, 4500)):
         st["step"] = it * 24
+    add_power_costs(cfg, start=3000, play=play)              # the rise needs a burst: learn it first, then make it cheaper
     if strict:                                               # thighs, brackets and tail plug cannot pass through the body
         cfg.scene.entities = {**cfg.scene.entities, "robot": replace(
             cfg.scene.entities["robot"], collisions=(SOCCAT_V15_STRICT_COLLISION,))}
