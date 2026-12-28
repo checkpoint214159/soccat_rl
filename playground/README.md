@@ -5,6 +5,19 @@ through tools. The physics is the deployment-rehearsal setup (plain CPU MuJoCo, 
 model, the training's 15–30 ms command delay, a 50 Hz policy), so what works here is what the
 exported ONNX does outside the training simulator.
 
+**Everything with one command** (`start.py` starts what is asked for, watches it, and Ctrl+C stops all of it):
+
+```
+uv run playground/start.py                                   # no options: asks what to start (language model, microphone, camera, mode)
+uv run playground/start.py --listen                          # + the language model: type to the robot in the viewer
+uv run playground/start.py --listen --voice                  # + the microphone
+uv run playground/start.py --listen --camera 0 --copy        # + the laptop camera, starting in copy mode (or --free-play)
+uv run playground/start.py --listen --servo hd1910-feetech --seed 42   # any other option goes to run.py
+```
+
+`--listen` / `--voice` are `llm/agent.py`'s, `--camera N` is `mimic.py`'s (it needs the MediaPipe Python, see "Copying a
+person"). Each program logs to its own file in a folder printed at the start. The separate commands still work:
+
 ```
 uv run playground/run.py                    # browser viewer http://127.0.0.1:8080 + API http://127.0.0.1:8765
 uv run playground/run.py --viewer native    # MuJoCo's own window instead: hold the arrow keys to drive; its keys are listed in the window
@@ -45,13 +58,25 @@ separate crouch-sit policy. Only the crouch sit: the rump sit policy failed its 
 
 ## Pushing things
 
+**Kicking, pushing and chasing anything.** "Kick the screwdriver", "push the mug", "chase the can": every skill
+works on any object the robot perceives, from what perception reports (where it is, how big it looks), never from
+the simulator's catalogue. With the robot's own eye that is the camera's measurement; with exact positions, the
+object's real shape as it lies. The kick puts a low thing (under 4.5 cm) inside the foot's reach (the foot gets 5 cm
+ahead of the trunk centre; the shell's front is at 7 cm from 6 cm up), lines up at most twice and then kicks from
+where it is, and counts a kick as done whatever the object does; if the foot did not reach it, it bumps it with its
+body. Measured over 3 starts each: every kick moved its object, small cube 0.24-0.45 m, screwdriver 0.07-0.24, cube
+0.07-0.15, crate 0.02-0.16, balls 1.9-2.5. "Chase" (the **Chase the ball** button, or `chase_ball` with `id`) kicks
+it, finds it and kicks it again until you say stop; without a name, the nearest thing labelled a ball. The
+`screwdriver` prop (17 cm, 45 g) is there to try something that is not a toy.
+
 "Push the crate" keeps pushing until you say or type **stop** ("stop" acts at once, without waiting for the LLM; the
 Stop button does the same). "Push it a bit" / "push it 50 cm" pushes that far. If the object slips away or the robot
 falls, it lines up again and carries on. Without the LLM: **Keep pushing the nearest** in the objects folder.
 
 Bigger props: `crate` (16 cm, 150 g), `big_crate` (20 cm, 250 g), `big_ball` (14 cm, 60 g). Props slide with friction
-0.35 (it was 1.0). Measured over 45-60 s: big_crate 12-17 cm/s, balls 15-30, crate 1-16 (it sometimes slips off), 5 cm
-cube 1-20, 10 cm big_box about 1 (it jams under the belly), 3 cm small_cube about 1 (slips between the feet).
+0.35 (it was 1.0). Pushing until stopped, 40 s from three starts each: crate, big_crate and the 5 cm cube 15-16 cm/s, balls
+7-10, big_box 2-9 (it wedges under the front of the shell and the feet knock it aside; then the robot lines up again),
+3 cm small_cube about 3 (it is pushed in front of one foot: between the feet they step over it).
 
 ## After a fall: get up instead of reset
 

@@ -144,9 +144,10 @@ def kick(ball_id: str | None = None, direction_deg: float | None = None, frame: 
 
 
 @mcp.tool()
-def chase_ball(kicks: int | None = None, wait: bool = True) -> dict:
-    """Look for a ball, walk to it, kick it and look for it again, until stopped, none is in sight, or `kicks` times."""
-    return _call("POST", "/chase_ball", {"kicks": kicks, "wait": wait, "timeout": 120}, timeout=130)
+def chase_ball(kicks: int | None = None, id: str | None = None, wait: bool = True) -> dict:
+    """Look for a ball (`id`, else the nearest, preferring one in front), walk to it, kick it and look for it again,
+    until stopped, none is in sight, or `kicks` times."""
+    return _call("POST", "/chase_ball", {"kicks": kicks, "id": id, "wait": wait, "timeout": 120}, timeout=130)
 
 
 @mcp.tool()

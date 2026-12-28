@@ -1,0 +1,18 @@
+{"cmd": "chase the ball", "objects": [["big_ball_blue", 0.5, 0.0]], "expect": [["chase big_ball_blue"], ["chase"]]}
+{"cmd": "chase the big ball in front of you", "objects": [["cube_red", 0.3, 0.3], ["big_ball_red", 0.6, 0.05]], "expect": [["chase big_ball_red"]]}
+{"cmd": "go chase that ball", "objects": [["ball_green", 0.8, -0.3], ["crate_blue", 0.5, 0.4]], "expect": [["chase ball_green"]]}
+{"cmd": "chase the ball", "objects": [["ball_red", 1.2, 0.5], ["big_ball_blue", 0.5, 0.0]], "expect": [["chase *"], ["chase"]]}
+{"cmd": "chase the small ball", "objects": [["ball_red", 1.2, 0.5], ["big_ball_blue", 0.5, 0.0]], "expect": [["chase ball_red"]]}
+{"cmd": "play with the big ball", "objects": [["big_ball_yellow", 0.7, -0.2]], "expect": [["chase big_ball_yellow"]]}
+{"cmd": "let's play football", "objects": [["ball_blue", 0.6, 0.2]], "expect": [["chase ball_blue"], ["chase"]]}
+{"cmd": "fetch the ball", "objects": [["big_ball_green", 0.9, 0.1], ["cube_red", 0.4, 0.0]], "expect": [["chase big_ball_green"], ["chase"]]}
+{"cmd": "kick the big ball", "objects": [["big_ball_red", 0.5, 0.0], ["ball_blue", 0.7, 0.3]], "expect": [["kick big_ball_red"]]}
+{"cmd": "kick the ball", "objects": [["big_ball_red", 0.5, 0.0]], "expect": [["kick big_ball_red"]]}
+{"cmd": "kick the ball", "objects": [["ball_red", 0.5, 0.0], ["ball_blue", 1.2, 0.3]], "expect": [["kick ball_red"]]}
+{"cmd": "kick the blue ball", "objects": [["ball_red", 0.5, 0.0], ["big_ball_blue", 1.2, 0.3]], "expect": [["kick big_ball_blue"]]}
+{"cmd": "go to the big ball", "objects": [["big_ball_red", 0.8, 0.0], ["ball_red", 0.4, 0.3]], "expect": [["go big_ball_red"]]}
+{"cmd": "push the big ball", "objects": [["big_ball_red", 0.8, 0.0]], "expect": [["push big_ball_red"], ["push big_ball_red *"]]}
+{"cmd": "chase the ball and then come back to me", "objects": [["ball_red", 0.6, 0.0]], "person": [-1.0, 0.0], "expect": [["chase ball_red", "come"]]}
+{"cmd": "stop chasing the ball", "objects": [["ball_red", 0.6, 0.0]], "expect": [["stop"]]}
+{"cmd": "walk up to the ball but don't kick it", "objects": [["big_ball_blue", 0.7, 0.2]], "expect": [["go big_ball_blue"]]}
+{"cmd": "is there a ball?", "objects": [["big_ball_blue", 0.7, 0.2]], "expect": [["say *"]]}

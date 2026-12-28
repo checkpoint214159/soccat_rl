@@ -6,8 +6,10 @@ rendered eye image and its depth map, never from the simulator's object list:
      6 mm of z = 0), the sky and anything beyond 2.5 m;
   2. colour: keep strongly coloured pixels and give each the nearest prop colour (the robot itself is
      unsaturated cream);
-  3. connected blobs per colour -> size class from the blob's height above the floor (3 cm small cube,
-     5 cm cube, 6 cm ball, 10 cm box) and the centre from its visible surface pushed back by half the size.
+  3. connected blobs per colour -> a label from the blob's height above the floor (3 cm small cube, 5 cm cube,
+     6 cm ball, 10 cm box ...; long and low = screwdriver), its measured size (height, and width across the view),
+     and the centre from its visible surface pushed back by half its height.
+The skills use the measured size, not the label, so they work on things outside the label list.
 A memory keeps every object seen, in world coordinates, with when it was last seen; objects out of view
 keep their last estimate. Labels are "<kind>_<colour>", the same names the simulator uses.
 """
@@ -85,9 +87,16 @@ def detect(rgb: np.ndarray, depth: np.ndarray, cam_pos: np.ndarray, cam_mat: np.
             surf = pts[:, :2].mean(0)
             view = surf - cam_pos[:2]
             view /= max(np.linalg.norm(view), 1e-6)
-            centre = surf + view * half * 0.8      # the visible face is the near side: push back
+            across = np.array([-view[1], view[0]])
+            w = np.percentile(pts[:, :2] @ across, [3, 97])
+            d = np.percentile(pts[:, :2] @ view, [3, 97])
+            width, deep = float(w[1] - w[0]), float(d[1] - d[0])
+            if max(width, deep) > 3 * top and top < 0.04:
+                kind = "screwdriver"                  # long and low (a stand-in for a real detector's label)
+            centre = surf + view * (top / 2) * 0.8     # the visible face is the near side: push back by half its height
             out.append({"id": f"{kind}_{cname}", "kind": kind, "color": cname, "position": [float(centre[0]),
-                        float(centre[1]), float(half)], "pixels": npx, "top_m": round(top, 3),
+                        float(centre[1]), float(top / 2)], "pixels": npx, "top_m": round(top, 3),
+                        "half_m": round(max(width, deep, top) / 2, 3), "height_m": round(top, 3),
                         "range_m": round(float(np.linalg.norm(centre - cam_pos[:2])), 3)})
     # a highlight or shadow on one object can read as another colour: drop a blob sitting on a much bigger one
     out = [d for d in out if not any(o is not d and o["pixels"] > 3 * d["pixels"] and
@@ -127,7 +136,9 @@ class ObjectMemory:
                     p = 0.5 * p + 0.5 * np.array(o["position"])    # light smoothing of a tracked object
             kind = max(votes, key=votes.get)
             oid = f"{kind}_{d['color']}"
-            self.objects[oid] = {**d, "id": oid, "kind": kind, "votes": votes,
+            # a rigid thing never shrinks: one view end-on sees less of it than another side-on
+            half = max(d["half_m"], o["half_m"]) if key is not None and "half_m" in o else d["half_m"]
+            self.objects[oid] = {**d, "id": oid, "kind": kind, "votes": votes, "half_m": half,
                                  "position": [float(v) for v in p], "last_seen_s": t}
             seen.add(oid)
         if fov_check is not None:   # an object that should be in view but was not seen is gone (moved / removed)

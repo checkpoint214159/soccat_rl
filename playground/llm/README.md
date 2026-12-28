@@ -46,7 +46,10 @@ model runs on the CPU with llama.cpp.
 
 ## Running
 
-**Current model: Qwen3.5-2B Q4_0** (chosen 2026-12-12). The agent uses it by default and starts
+**Default model: the fine-tuned planner v2** (`planner-2b-v2-Q4_0.gguf`, from the private HF repo
+`MicroSoCCat/soccat-planner-2b-v2`; 265/269 on all test sets vs 202/223 + 26/30 for the base model). Put it in the
+models folder and the agent uses it with the short prompt; without it, or with `--base`, it falls back to
+**Qwen3.5-2B Q4_0** (chosen 2026-12-12) with the long prompt. The agent uses it by default and starts
 `llama-server` itself (4 threads, port 8081) if none is running. Paths default to
 `llm/{llama.cpp,models}` next to the MicroSocCat checkout; override with `SOCCAT_LLM_DIR` or `--gguf`.
 First-time setup (build llama.cpp, download the model): MicroSocCat's `docs/setup.md`, "Playground".

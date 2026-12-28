@@ -1,0 +1,16 @@
+{"cmd": "kick the screwdriver", "objects": [["screwdriver_red", 0.5, 0.0]], "expect": [["kick screwdriver_red"]]}
+{"cmd": "kick that mug over there", "objects": [["cup_blue", 0.9, 0.4], ["ball_red", 0.5, -0.3]], "expect": [["kick cup_blue"]]}
+{"cmd": "give the shoe a kick", "objects": [["shoe_green", 0.6, -0.2]], "expect": [["kick shoe_green"]]}
+{"cmd": "boot the box", "objects": [["big_box_yellow", 0.7, 0.0]], "expect": [["kick big_box_yellow"]]}
+{"cmd": "kick the red crate and then sit", "objects": [["crate_red", 0.8, 0.1]], "expect": [["kick crate_red", "sit"]]}
+{"cmd": "push the bottle 30 cm", "objects": [["bottle_green", 0.5, 0.2]], "expect": [["push bottle_green 0.3"]]}
+{"cmd": "shove the toy car", "objects": [["toy_car_red", 0.6, -0.1], ["cube_blue", 0.9, 0.5]], "expect": [["push toy_car_red"], ["push toy_car_red *"]]}
+{"cmd": "nudge the book a little", "objects": [["book_purple", 0.4, 0.3]], "expect": [["push book_purple *"]]}
+{"cmd": "chase the can", "objects": [["can_orange", 0.7, 0.0]], "expect": [["chase can_orange"]]}
+{"cmd": "keep kicking the sock around", "objects": [["sock_yellow", 0.6, 0.2]], "expect": [["chase sock_yellow"]]}
+{"cmd": "walk to the screwdriver", "objects": [["screwdriver_blue", 1.0, -0.3]], "expect": [["go screwdriver_blue"]]}
+{"cmd": "look at the cup", "objects": [["cup_red", -0.4, 0.6]], "expect": [["face cup_red"]]}
+{"cmd": "kick the thing on your left", "objects": [["shoe_red", 0.1, 0.7], ["ball_blue", 0.8, -0.2]], "expect": [["kick shoe_red"]]}
+{"cmd": "don't kick the bottle, just go to it", "objects": [["bottle_blue", 0.8, 0.0]], "expect": [["go bottle_blue"]]}
+{"cmd": "what do you see?", "objects": [["screwdriver_red", 0.5, 0.0], ["cup_blue", 0.9, 0.4]], "expect": [["say ~screwdriver.*cup|cup.*screwdriver"]]}
+{"cmd": "kick the ball, not the mug", "objects": [["cup_green", 0.4, 0.0], ["ball_red", 0.8, 0.3]], "expect": [["kick ball_red"]]}

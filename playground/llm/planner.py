@@ -22,7 +22,8 @@ turn DIR D (turn D degrees; DIR = left or right)
 go OBJ     (only walk up to an object, no pushing)
 push OBJ   (walk to an object and keep pushing it until told to stop)
 push OBJ M (push it only M m; use only if a distance or "a bit" is asked for)
-kick BALL  (kick a ball away)
+kick OBJ   (kick an object away once; anything can be kicked)
+chase OBJ  (keep after an object and kicking it)
 face OBJ   (turn toward an object, or "person")
 come       (walk to the person)
 sit        (sit down or crouch)
@@ -153,7 +154,7 @@ come"""
 
 # Short prompt for fine-tuned planners (train_sft.py trains with exactly this).
 SFT_SYSTEM = ("You control a small walking cat robot. Reply only with commands, one per line: move DIR M | turn DIR D | "
-              "go OBJ | push OBJ M | face OBJ | come | say TEXT | stop.")
+              "go OBJ | push OBJ [M] | kick OBJ | chase OBJ | face OBJ | come | sit | stand | wave | climb | say TEXT | stop.")
 
 
 def user_message(scene: str, command: str, previous: str | None = None) -> str:
@@ -174,12 +175,14 @@ def scene_grammar(scene: str, command: str, object_ids: list[str]) -> str:
     """GRAMMAR with only what makes sense now: the objects that are there ("come" is for the person, kicks are for balls),
     and climbing if there are steps. Without objects "go" is not offered at all: "go forward" used to become "go person"."""
     alt = lambda names: " | ".join(f'"{n}"' for n in names)  # noqa: E731
-    things, balls = sorted(object_ids), sorted(o for o in object_ids if o.startswith(("ball", "big_ball")))
+    things = sorted(object_ids)
     g, off, who = GRAMMAR, [], ["person"] if "Person:" in scene else []      # the real robot has no eyes yet: nobody is seen
     g = g.replace("name   ::= [a-z_]{2,20}", f"person ::= {alt([*things, *who])}\n" + (f"name   ::= {alt(things)}" if things else ""))
-    g = g.replace('"face " name', '"face " person').replace('"kick " name', f'"kick " ({alt(balls)})')
+    g = g.replace('"face " name', '"face " person')
+    if not things:
+        g = g.replace('"chase" (" " name)?', '"chase"')
     off += [] if things else ["go", "push"]
-    off += [] if balls else ["kick"]
+    off += [] if things else ["kick"]         # bare "chase" stays: it looks around for a ball
     off += [] if who else ["come"]
     off += [] if things or who else ["face", "person"]
     off += [] if "Steps:" in scene or CLIMB_RE.search(command) else ["climb"]
@@ -199,7 +202,7 @@ def program_regex(object_ids: list[str]) -> str:
     names = "|".join(sorted({*object_ids, "person"}, key=len, reverse=True))
     num = r"[0-9]{1,3}(?:\.[0-9]{1,2})?"
     line = (rf"(?:move (?:forward|back|left|right) {num}|turn (?:left|right) {num}|go (?:{names})"
-            rf"|push (?:{names})(?: {num})?|kick (?:{names})|face (?:{names})"
+            rf"|push (?:{names})(?: {num})?|kick (?:{names})|chase(?: (?:{names}))?|face (?:{names})"
             rf"|come|sit|stand|wave|climb|say [^\n]{{1,80}}|stop)")
     return rf"{line}(?:\n{line}){{0,7}}\n?"
 

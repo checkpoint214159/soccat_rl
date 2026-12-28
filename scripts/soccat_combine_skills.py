@@ -28,6 +28,7 @@ import copy
 import math
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import torch
@@ -92,6 +93,18 @@ def make_env_cfg(impacts=False, stairs=False):
     cfg.terminations.pop("fell_over")
     cfg.terminations["blown_up"] = TerminationTermCfg(func=blown_up, time_out=False, params={})
     cfg.events["set_ground_state"] = EventTermCfg(func=reset_mixed, mode="reset", params={})
+    return cfg
+
+
+def set_supply(cfg, lo: float, hi: float, floor: float):
+    """Servo supply voltage for this run: each robot gets one in [lo, hi], sagging under load down to `floor` at most.
+    The default (Microduck's 2S battery, 6.5-8.2 V, never below 6.0) is far above what an XL330 is rated for (5 V)."""
+    robot = cfg.scene.entities["robot"]
+    acts = tuple(replace(x, vin_range=(lo, hi), vin_min=floor) if getattr(x, "vin_range", None) is not None else x
+                 for x in robot.articulation.actuators)
+    if acts == tuple(robot.articulation.actuators):
+        raise ValueError("no BAM actuator with a voltage range on the robot: --supply would do nothing")
+    cfg.scene.entities = {**cfg.scene.entities, "robot": replace(robot, articulation=replace(robot.articulation, actuators=acts))}
     return cfg
 
 
@@ -327,6 +340,10 @@ def train(a):
 
     torch.manual_seed(a.seed)
     cfg = make_env_cfg(impacts=a.ppo, stairs=a.stairs)
+    if a.supply:
+        cfg = set_supply(cfg, *a.supply)
+    print("servo supply:", [(x.vin_range, x.vin_min) for x in cfg.scene.entities["robot"].articulation.actuators
+                            if getattr(x, "vin_range", None) is not None], flush=True)
     cfg.scene.num_envs, cfg.seed = a.envs, a.seed
     env = ManagerBasedRlEnv(cfg, device=a.device)
     dev, n, dt = env.device, env.num_envs, env.step_dt
@@ -613,6 +630,9 @@ if __name__ == "__main__":
     ap.add_argument("--arm-weight", type=float, default=0.25, help="the teachers' weight while the arms, head or start practice run")
     ap.add_argument("--head-practice", type=float, default=0.0, help="share of the upright time with the head moved from outside")
     ap.add_argument("--start-practice", type=float, default=0.0, help="share of the walking time spent starting from standstill")
+    ap.add_argument("--supply", type=float, nargs=3, metavar=("LO", "HI", "FLOOR"),
+                    help="servo supply voltage: per-robot range and the lowest it sags to, e.g. 4.5 5.2 4.0 for 5 V XL330s "
+                         "(default: the robot cfg's 6.5 8.2 6.0)")
     ap.add_argument("--moved-speed-gain", type=float, default=1.0, help="--ppo: speed reward times this while arms or head are moved")
     for k, v in dict(iters=3000, envs=4096, steps=32, keep=6, warm=100, seed=1, log_every=25, save_every=250).items():
         ap.add_argument(f"--{k.replace('_', '-')}", type=int, default=v)

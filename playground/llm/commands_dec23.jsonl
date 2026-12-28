@@ -1,0 +1,30 @@
+{"cmd": "mosey forward about 70 cm", "objects": [], "expect": [["move 0.7 0"]]}
+{"cmd": "reverse a quarter metre", "objects": [["cube_red", 0.5, 0.0]], "expect": [["move -0.25 0"]]}
+{"cmd": "crab-walk to your right 15 cm", "objects": [], "expect": [["move 0 -0.15"]]}
+{"cmd": "spin to your left 45", "objects": [], "expect": [["turn 45"]]}
+{"cmd": "make a half turn", "objects": [], "expect": [["turn 180"], ["turn -180"]]}
+{"cmd": "toddle up to the orange crate", "objects": [["crate_orange", 1.1, -0.3], ["ball_blue", 0.4, 0.2]], "expect": [["go crate_orange"]]}
+{"cmd": "nose the blue cube 30 cm forward", "objects": [["cube_blue", 0.6, 0.1]], "expect": [["push cube_blue 0.3"]]}
+{"cmd": "shove that big crate along until I tell you to stop", "objects": [["big_crate_green", 0.7, 0.0]], "expect": [["push big_crate_green"]]}
+{"cmd": "punt the little ball", "objects": [["ball_yellow", 0.5, 0.1], ["cube_red", 0.8, -0.4]], "expect": [["kick ball_yellow"]]}
+{"cmd": "go play with the yellow ball", "objects": [["ball_yellow", 0.9, 0.3], ["big_ball_red", 0.5, -0.5]], "expect": [["chase ball_yellow"]]}
+{"cmd": "chase after the big one", "objects": [["ball_yellow", 0.9, 0.3], ["big_ball_red", 0.5, -0.5]], "expect": [["chase big_ball_red"]]}
+{"cmd": "turn to look at the red crate", "objects": [["crate_red", -0.5, 0.6]], "expect": [["face crate_red"]]}
+{"cmd": "look at me please", "objects": [], "person": [0.5, -1.5], "expect": [["face person"]]}
+{"cmd": "come over to me", "objects": [["cube_green", 0.4, 0.2]], "person": [1.5, 0.5], "expect": [["come"]]}
+{"cmd": "take a seat, kitty", "objects": [], "expect": [["sit"]]}
+{"cmd": "up on your feet", "objects": [], "posture": "sit", "expect": [["stand"]]}
+{"cmd": "give everyone a wave", "objects": [], "person": [1.0, 0.0], "expect": [["wave"]]}
+{"cmd": "head up onto the platform", "objects": [], "steps": {"distance_to_edge_m": 0.6, "robot_on_them": false, "relative_to_robot": {"forward_m": 1.4, "left_m": -0.1}}, "expect": [["climb"]]}
+{"cmd": "hop down off there", "objects": [], "steps": {"distance_to_edge_m": 0, "robot_on_them": true, "relative_to_robot": {"forward_m": 0.0, "left_m": 0.0}}, "expect": [["climb"]]}
+{"cmd": "halt right there", "objects": [], "expect": [["stop"]]}
+{"cmd": "how many balls do you see?", "objects": [["ball_red", 0.5, 0.2], ["ball_blue", 0.9, -0.3], ["cube_green", 0.4, 0.0]], "expect": [["say ~\\b2\\b|two"]]}
+{"cmd": "is the green cube close to you?", "objects": [["cube_green", 0.3, 0.1]], "expect": [["say ~yes|close|near"]]}
+{"cmd": "lift the cube onto the platform", "objects": [["cube_green", 0.3, 0.1]], "expect": [["say *"]]}
+{"cmd": "do a cartwheel", "objects": [], "expect": [["say *"]]}
+{"cmd": "turn right then walk 40 cm and sit down", "objects": [], "expect": [["turn -90", "move 0.4 0", "sit"]]}
+{"cmd": "walk to the purple ball and give it a kick", "objects": [["ball_purple", 0.8, 0.4]], "expect": [["kick ball_purple"], ["go ball_purple", "kick ball_purple"]]}
+{"cmd": "approach the crate, then come back to me", "objects": [["crate_blue", 0.9, 0.0]], "person": [-1.0, 0.2], "expect": [["go crate_blue", "come"]]}
+{"cmd": "don't push it, just look at the red cube", "objects": [["cube_red", 0.6, -0.4]], "expect": [["face cube_red"]]}
+{"cmd": "back up 20 cm and wave", "objects": [], "expect": [["move -0.2 0", "wave"]]}
+{"cmd": "say purr and then sit", "objects": [], "expect": [["say purr", "sit"]]}
