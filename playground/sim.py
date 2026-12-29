@@ -302,7 +302,9 @@ class PushObject(Behavior):
         """Eye mode: the remembered object. Its label can change with the view (crate / big_crate), its colour not."""
         o = sim.memory.objects.get(self.oid)
         if o is None:
-            same = [v for v in sim.memory.objects.values() if v["color"] == self.oid.rsplit("_", 1)[-1]
+            suffix = self.oid.rsplit("_", 1)[-1]
+            same = [v for v in sim.memory.objects.values()
+                    if (v["color"] == suffix or v["kind"] == self.oid or v["id"] == self.oid)
                     and v["last_seen_s"] >= self.t_start]
             o = max(same, key=lambda v: v["last_seen_s"]) if same else None
             if o is not None:
@@ -763,7 +765,9 @@ class GetUpRoutines:
 class SimCore:
     def __init__(self, registry: PolicyRegistry, policy: str | None = None, plastic_gears=False,
                  vin=7.4, mass_kg=None, seed=0, robot: str = DEFAULT_ROBOT,
-                 firm_floor: bool = False, servo: str = "xl330", servo_kp: float | None = None):
+                 firm_floor: bool = False, servo: str = "xl330", servo_kp: float | None = None,
+                 detector: str = "color", yolo_queries: list[str] | None = None,
+                 yolo_conf: float = 0.10, yolo_imgsz: int = 1280):
         self.servo, self.servo_kp = servo, servo_kp
         self.registry = registry
         self.spec = get_spec(robot)
@@ -811,6 +815,11 @@ class SimCore:
         # head camera has seen (perception.py), remembered in world coordinates
         self.perception_mode = "truth"
         self.memory = ObjectMemory()
+        self.detector_name = "color"
+        self.yolo = None
+        self.yolo_queries = list(yolo_queries) if yolo_queries else None
+        self.yolo_conf, self.yolo_imgsz = float(yolo_conf), int(yolo_imgsz)
+        self.set_detector(detector, yolo_queries)
         self.mic = {"mode": "off", "hold_until": 0.0, "status": "voice off (needs agent.py --voice)"}
         self.steps: tuple | None = None                # (x, y, yaw) of the steps while they are out
         self.people: dict[str, tuple] = {}             # stand-ins that are out: name -> (x, y, yaw, height)
@@ -2260,12 +2269,61 @@ class SimCore:
             raise RuntimeError(box["error"])
         return box
 
+    def set_detector(self, name: str = "color", queries: list[str] | None = None) -> dict:
+        """Switch the eye detector. 'color' is the default blob detector; 'yolo-world' is optional."""
+        name = (name or "color").strip().lower().replace("_", "-")
+        if name in ("colour", "blob", "color-blob"):
+            name = "color"
+        if name not in ("color", "yolo-world"):
+            raise ValueError("detector must be 'color' or 'yolo-world'")
+        if queries is not None:
+            self.yolo_queries = [q.strip() for q in queries if q and str(q).strip()]
+        if name == "yolo-world":
+            from yolo_world import YoloWorldDetector
+            if self.yolo is None:
+                self.yolo = YoloWorldDetector(self.yolo_queries, conf=self.yolo_conf, imgsz=self.yolo_imgsz)
+            elif self.yolo_queries:
+                self.yolo.set_queries(self.yolo_queries)
+        self.detector_name = name
+        self.memory.clear()
+        return {"detector": self.detector_name, "queries": self.yolo_queries}
+
+    def find_object(self, query: str, look: bool = True) -> dict:
+        """Find a named object with the current eye detector. YOLO-World uses `query` as its text class."""
+        query = str(query).strip()
+        if not query:
+            raise ValueError("find needs a name, e.g. 'blue ball'")
+        self.perception_mode = "eye"
+        if self.detector_name == "yolo-world":
+            extra = [query]
+            if self.yolo_queries:
+                extra += [q for q in self.yolo_queries if q != query]
+            self.set_detector("yolo-world", extra)
+        if look:
+            started = self.look_around(1.0)
+            info = self.wait(started["id"], timeout=40)
+        else:
+            info = None
+            self.perceive()
+        words = query.lower().replace("_", " ").split()
+        hits = []
+        for oid, o in self.memory.objects.items():
+            blob = f"{oid} {o.get('kind', '')} {o.get('color', '')} {o.get('query', '')} {o.get('label', '')}".lower()
+            if all(w in blob or w in oid for w in words if w not in ("a", "the")):
+                hits.append(oid)
+        return {"query": query, "found": hits, "seen": list(self.memory.objects),
+                "detector": self.detector_name, "look": info}
+
     def perceive(self) -> list[dict]:
         """One look through the head camera: detections (world positions), and update the memory."""
-        f = self.eye_rgbd()
+        # Colour blobs were tuned at 320x240; YOLO-World is more reliable on a larger eye frame.
+        f = self.eye_rgbd(640, 480) if self.detector_name == "yolo-world" else self.eye_rgbd()
         f["cam_pos"][2] -= self.ground()              # heights above what it stands on
         cut = []   # blobs cut off by the image edge: no size or label, but they show where a big object is
-        dets = detect(f["rgb"], f["depth"], f["cam_pos"], f["cam_mat"], f["fovy"], cut)
+        if self.detector_name == "yolo-world":
+            dets = self.yolo.detect(f["rgb"], f["depth"], f["cam_pos"], f["cam_mat"], f["fovy"], cut)
+        else:
+            dets = detect(f["rgb"], f["depth"], f["cam_pos"], f["cam_mat"], f["fovy"], cut)
         b = self.behavior
         if isinstance(b, PushObject):
             mine = [c for c in cut if c["color"] == b.oid.rsplit("_", 1)[-1] and c["range_m"] < 0.35]

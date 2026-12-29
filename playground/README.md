@@ -160,6 +160,27 @@ Limits:
 - the robot's own body isn't coloured, so it is ignored;
 - a real robot would need a trained detector; this is a stand-in that only uses the image.
 
+**YOLO-World (optional).** `--detector yolo-world` swaps the colour blobs for Ultralytics
+`yolov8s-worldv2`. The default install does not need it. Extra packages: `ultralytics`, CPU `torch`,
+and the CLIP package Ultralytics installs on first run. Weights download to `~/.cache/soccat-yolo/`
+(or `SOCCAT_YOLO_WEIGHTS`); do not commit them.
+
+```
+uv run playground/run.py --viewer none --detector yolo-world --yolo-queries "blue ball,red cube"
+curl -XPOST localhost:8765/perception -d '{"mode":"eye","detector":"yolo-world","queries":["blue ball"]}'
+curl -XPOST localhost:8765/find -d '{"query":"blue ball","look":false}'
+curl -XPOST localhost:8765/go_to_object -d '{"id":"ball_blue","wait":true}'
+```
+
+YOLO-World is queried with text classes, then each box is placed with the same depth unprojection as
+the colour detector, so `ObjectMemory`, `find` and `go_to_object` see the same detection dicts.
+Known playground prop queries keep ids such as `ball_blue`. Other queries (`bottle`, `cup`, `person`)
+keep that name as the kind and id, and are not remapped onto a cube or ball by height.
+On the playground's flat-coloured primitives it is weaker than the colour blobs (balls are the
+easiest; small cubes and the screwdriver are often missed). Real photos such as Ultralytics'
+`bus.jpg` still detect people and the bus. `playground/eval_real_photos.py` downloads a small
+COCO val2017 subset and compares 2D boxes only.
+
 ## Copying a person (arms and head)
 
 `mimic.py` follows a person on a camera with MediaPipe pose landmarks and turns their arms and head
