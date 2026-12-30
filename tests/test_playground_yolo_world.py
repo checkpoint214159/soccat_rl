@@ -1,6 +1,7 @@
 """YOLO-World playground detector: default colour path stays the same; optional detector plugs in."""
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -8,6 +9,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "playground"))
 
+import yolo_world  # noqa: E402
 from perception import ObjectMemory, detect  # noqa: E402
 from yolo_world import color_from_crop, label_detection, parse_query, unproject_box  # noqa: E402
 
@@ -82,6 +84,55 @@ def test_unproject_box_places_a_raised_patch_and_drops_the_floor():
     assert hit["color"] == "blue"
     assert hit["top_m"] > 0.012
     assert len(hit["position"]) == 3
+
+
+# camera at 0.2 m looking along world +x: MuJoCo cam looks down -z, x right, y up
+CAM_POS = np.array([0.0, 0.0, 0.2])
+CAM_MAT = np.array([[0.0, 0.0, -1.0],
+                    [-1.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0]])
+
+
+class _Model:
+    """Stands in for ultralytics' model: always returns `boxes` = [(class index, xyxy)]."""
+
+    def __init__(self, boxes):
+        self.boxes = [SimpleNamespace(cls=c, conf=0.9, xyxy=np.array([b], float)) for c, b in boxes]
+
+    def set_classes(self, names):
+        self.names = names
+
+    def predict(self, *_, **__):
+        return [SimpleNamespace(boxes=self.boxes)]
+
+
+def _yolo(monkeypatch, tmp_path, model, queries):
+    weights = tmp_path / "w.pt"
+    weights.touch()
+    monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLOWorld=lambda _: model))
+    monkeypatch.setattr(yolo_world, "_configure_ultralytics", lambda: None)
+    return yolo_world.YoloWorldDetector(queries, weights=weights)
+
+
+def test_cut_off_box_gets_its_real_position_or_is_left_out(monkeypatch, tmp_path):
+    rgb = np.zeros((80, 80, 3), np.uint8)
+    rgb[:, :10] = (230, 50, 50)
+    depth = np.full((80, 80), 5.0, np.float32)
+    depth[40:43, 0:2] = 0.30                      # a sliver at the left edge: too little to measure a size
+    box = [0.0, 40.0, 1.0, 42.0]
+    for query in ("red crate", "crate"):          # the colour comes from the query, else from the pixels
+        yolo = _yolo(monkeypatch, tmp_path, _Model([(0, box)]), [query])
+        cut = []
+        assert yolo.detect(rgb, depth, CAM_POS, CAM_MAT, 70.0, cut) == []
+        assert len(cut) == 1 and set(cut[0]) == {"color", "pixels", "position", "range_m"}
+        assert cut[0]["color"] == "red" and cut[0]["pixels"] == 6
+        x, y = cut[0]["position"]
+        assert x == pytest.approx(0.30, abs=1e-3)
+        assert y == pytest.approx(0.30 * 39 / 40 * np.tan(np.radians(35)), abs=1e-3)   # to its left
+        assert cut[0]["range_m"] == pytest.approx(np.hypot(x, y), abs=1e-3)
+    cut = []
+    yolo.detect(rgb, np.full((80, 80), 5.0, np.float32), CAM_POS, CAM_MAT, 70.0, cut)
+    assert cut == []                              # no usable depth: no made-up position
 
 
 def test_color_detector_still_labels_a_red_blob():

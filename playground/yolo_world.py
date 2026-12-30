@@ -114,14 +114,13 @@ def kind_from_height(top: float, hint: str | None) -> tuple[str, float]:
     return kind, half
 
 
-def unproject_box(rgb, depth, cam_pos, cam_mat, fovy_deg, xyxy) -> dict | None:
-    """3D centre of the object inside a pixel box, or None if the box is floor / reflection / empty."""
+def box_points(depth, cam_pos, cam_mat, fovy_deg, xyxy):
+    """The part of a pixel box inside the image: (its slice, a world point per pixel, mask of the object's pixels
+    above the floor)."""
     H, W = depth.shape
     x1, y1, x2, y2 = [int(round(v)) for v in xyxy]
     x1, y1 = max(0, x1), max(0, y1)
-    x2, y2 = min(W - 1, x2), min(H - 1, y2)
-    if x2 - x1 < 2 or y2 - y1 < 2:
-        return None
+    x2, y2 = max(x1 - 1, min(W - 1, x2)), max(y1 - 1, min(H - 1, y2))
     f = (H / 2) / math.tan(math.radians(fovy_deg) / 2)
     sl = np.s_[y1:y2 + 1, x1:x2 + 1]
     d = depth[sl]
@@ -129,7 +128,24 @@ def unproject_box(rgb, depth, cam_pos, cam_mat, fovy_deg, xyxy) -> dict | None:
     pc = np.stack([(u - W / 2 + 0.5) / f * d, -(v - H / 2 + 0.5) / f * d, -d], -1)
     pw = pc @ cam_mat.T + cam_pos
     valid = (d > 0.02) & (d < MAX_RANGE) & (pw[..., 2] > FLOOR_EPS)
-    if int(valid.sum()) < 8:
+    return sl, pw, valid
+
+
+def cut_off_box(rgb, depth, cam_pos, cam_mat, fovy_deg, xyxy, color: str | None = None) -> dict | None:
+    """Where the visible part of a box cut off by the image edge is, as in perception.detect's `cut` entries.
+    None without usable depth."""
+    sl, pw, valid = box_points(depth, cam_pos, cam_mat, fovy_deg, xyxy)
+    if not valid.any():
+        return None
+    c = pw[valid][:, :2].mean(0)
+    return {"color": color or color_from_crop(rgb[sl][valid]), "pixels": int(valid.sum()),
+            "position": [float(c[0]), float(c[1])], "range_m": round(float(np.linalg.norm(c - cam_pos[:2])), 3)}
+
+
+def unproject_box(rgb, depth, cam_pos, cam_mat, fovy_deg, xyxy) -> dict | None:
+    """3D centre of the object inside a pixel box, or None if the box is floor / reflection / empty."""
+    sl, pw, valid = box_points(depth, cam_pos, cam_mat, fovy_deg, xyxy)
+    if min(valid.shape) < 3 or int(valid.sum()) < 8:
         return None
     pts = pw[valid]
     top = float(np.percentile(pts[:, 2], 95))
@@ -221,8 +237,9 @@ class YoloWorldDetector:
                 if cut is not None:
                     x1, y1, x2, y2 = xyxy
                     if x1 <= 1 or y1 <= 1 or x2 >= W - 2 or y2 >= H - 2:
-                        cut.append({"color": query["color"] or "unknown", "pixels": 0,
-                                    "position": [0.0, 0.0], "range_m": 0.0})
+                        part = cut_off_box(rgb, depth, cam_pos, cam_mat, fovy_deg, xyxy, query["color"])
+                        if part is not None:
+                            cut.append(part)
                 continue
             kind, color, oid, half = label_detection(query, geom)
             out.append({
