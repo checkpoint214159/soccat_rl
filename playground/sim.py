@@ -10,6 +10,7 @@ forward = the robot's heading, left = 90 deg counter-clockwise from it.
 
 from __future__ import annotations
 
+import atexit
 import collections
 import itertools
 import json
@@ -20,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import weakref
 from pathlib import Path
 
 import mujoco
@@ -762,6 +764,21 @@ class GetUpRoutines:
 
 # ----------------------------------------------------------------------------------------------
 
+_OPEN_SIMS: weakref.WeakSet = weakref.WeakSet()   # sims whose worker threads are running
+
+
+def _close_open_sims(timeout=15.0):
+    """At interpreter exit: stop every sim's workers. A thread still inside GL or torch by then crashes the process."""
+    sims, deadline = list(_OPEN_SIMS), time.monotonic() + timeout
+    for s in sims:
+        s._closing.set()   # all at once, so they wind down in parallel
+    for s in sims:
+        s.close(max(0.0, deadline - time.monotonic()))
+
+
+atexit.register(_close_open_sims)
+
+
 class SimCore:
     def __init__(self, registry: PolicyRegistry, policy: str | None = None, plastic_gears=False,
                  vin=7.4, mass_kg=None, seed=0, robot: str = DEFAULT_ROBOT,
@@ -832,8 +849,21 @@ class SimCore:
         self.reset_robot(0.0, 0.0, 0.0)
         self.log(f"policy {self.policy.name} loaded")
         self._render_q: queue.Queue = queue.Queue()
-        threading.Thread(target=self._render_worker, daemon=True).start()
-        threading.Thread(target=self._perception_worker, daemon=True).start()
+        self._closing = threading.Event()
+        self._render_thread = threading.Thread(target=self._render_worker, daemon=True)
+        self._perception_thread = threading.Thread(target=self._perception_worker, daemon=True)
+        _OPEN_SIMS.add(self)
+        self._render_thread.start()
+        self._perception_thread.start()
+
+    def close(self, timeout=15.0):
+        """Stop the perception and render threads (also done at exit). No more images after this. Safe to repeat."""
+        deadline = time.monotonic() + timeout
+        self._closing.set()
+        self._perception_thread.join(max(0.0, deadline - time.monotonic()))   # first: it needs the render thread
+        self._render_q.put(None)
+        self._render_thread.join(max(0.0, deadline - time.monotonic()))
+        _OPEN_SIMS.discard(self)
 
     # -- model ---------------------------------------------------------------------------------
     def _build(self, plastic, vin, mass_kg, seed):
@@ -2260,9 +2290,24 @@ class SimCore:
         }
 
     # -- offscreen rendering for the LLM -------------------------------------------------------
+    def _request_render(self, request: tuple):
+        if self._closing.is_set():
+            raise RuntimeError("the simulator is closed")
+        self._render_q.put(request)
+
+    def _new_renderer(self, w: int, h: int) -> mujoco.Renderer:
+        self.model.vis.global_.offwidth = max(self.model.vis.global_.offwidth, w)
+        self.model.vis.global_.offheight = max(self.model.vis.global_.offheight, h)
+        r = mujoco.Renderer(self.model, h, w)
+        # MuJoCo's EGL backend registers its own exit hook with the first context, and exit hooks run last-in
+        # first-out: move ours after it, so the renderers are closed before the display goes away
+        atexit.unregister(_close_open_sims)
+        atexit.register(_close_open_sims)
+        return r
+
     def eye_rgbd(self, width=320, height=240, timeout=10.0) -> dict:
         done, box = threading.Event(), {}
-        self._render_q.put(("eye_rgbd", int(width), int(height), box, done))
+        self._request_render(("eye_rgbd", int(width), int(height), box, done))
         if not done.wait(timeout):
             raise TimeoutError("render timed out")
         if "error" in box:
@@ -2345,19 +2390,20 @@ class SimCore:
         return dets
 
     def _perception_worker(self, hz=4.0):
-        while True:
-            time.sleep(1.0 / hz)
+        while not self._closing.wait(1.0 / hz):
             if self.perception_mode == "eye" and not self.paused:
                 try:
                     self.perceive()
                 except Exception as e:  # noqa: BLE001
+                    if self._closing.is_set():
+                        return
                     self.log(f"perception error: {type(e).__name__}: {e}")
-                    time.sleep(2.0)
+                    self._closing.wait(2.0)
 
     def render(self, view="user", width=640, height=480, timeout=10.0) -> bytes:
         done = threading.Event()
         box = {}
-        self._render_q.put((view, int(width), int(height), box, done))
+        self._request_render((view, int(width), int(height), box, done))
         if not done.wait(timeout):
             raise TimeoutError("render timed out")
         if "error" in box:
@@ -2368,7 +2414,12 @@ class SimCore:
         renderers: dict = {}
         rdata = mujoco.MjData(self.model)
         while True:
-            view, w, h, box, done = self._render_q.get()
+            request = self._render_q.get()
+            if request is None:   # close(): a GL context must be freed on the thread that uses it
+                for r in renderers.values():
+                    r.close()
+                return
+            view, w, h, box, done = request
             try:
                 if view == "eye_rgbd":
                     with self.lock:
@@ -2376,9 +2427,7 @@ class SimCore:
                     mujoco.mj_forward(self.model, rdata)
                     for key, depth in (((w, h, "rgb"), False), ((w, h, "depth"), True)):
                         if key not in renderers:
-                            self.model.vis.global_.offwidth = max(self.model.vis.global_.offwidth, w)
-                            self.model.vis.global_.offheight = max(self.model.vis.global_.offheight, h)
-                            renderers[key] = mujoco.Renderer(self.model, h, w)
+                            renderers[key] = self._new_renderer(w, h)
                             if depth:
                                 renderers[key].enable_depth_rendering()
                     cid = self.model.camera("eye").id
@@ -2395,9 +2444,7 @@ class SimCore:
                     rx, ry, yaw = self.robot_xy_yaw()
                 mujoco.mj_forward(self.model, rdata)
                 if (w, h) not in renderers:
-                    self.model.vis.global_.offwidth = max(self.model.vis.global_.offwidth, w)
-                    self.model.vis.global_.offheight = max(self.model.vis.global_.offheight, h)
-                    renderers[(w, h)] = mujoco.Renderer(self.model, h, w)
+                    renderers[(w, h)] = self._new_renderer(w, h)
                 r = renderers[(w, h)]
                 cam = mujoco.MjvCamera()
                 fovy = self.model.vis.global_.fovy
