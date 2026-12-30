@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import os
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -228,21 +229,25 @@ class YoloWorldDetector:
         self.conf = float(conf)
         self.imgsz = int(imgsz)
         self.queries: list[str] = []
+        self._lock = threading.Lock()   # classes must not change during a look (find runs on another thread)
         self.set_queries(queries or list(DEFAULT_QUERIES))
 
     def set_queries(self, queries: list[str]):
         cleaned = [q.strip() for q in queries if q and q.strip()]
         if not cleaned:
             cleaned = list(DEFAULT_QUERIES)
-        self.queries = cleaned
-        self.parsed = [parse_query(q) for q in cleaned]
-        self.model.set_classes(cleaned)
+        with self._lock:
+            self.model.set_classes(cleaned)
+            self.queries = cleaned
+            self.parsed = [parse_query(q) for q in cleaned]
 
     def detect(self, rgb: np.ndarray, depth: np.ndarray, cam_pos: np.ndarray, cam_mat: np.ndarray,
                fovy_deg: float, cut: list | None = None) -> list[dict]:
         # Ultralytics treats numpy frames as BGR (OpenCV); MuJoCo renders RGB.
         bgr = np.ascontiguousarray(rgb[..., ::-1])
-        results = self.model.predict(bgr, conf=self.conf, imgsz=self.imgsz, verbose=False, device="cpu")
+        with self._lock:
+            parsed = self.parsed
+            results = self.model.predict(bgr, conf=self.conf, imgsz=self.imgsz, verbose=False, device="cpu")
         r = results[0]
         out = []
         if r.boxes is None:
@@ -250,7 +255,7 @@ class YoloWorldDetector:
         H, W = depth.shape
         for b in r.boxes:
             cls_i = int(b.cls)
-            query = self.parsed[cls_i] if cls_i < len(self.parsed) else parse_query(str(cls_i))
+            query = parsed[cls_i] if cls_i < len(parsed) else parse_query(str(cls_i))
             xyxy = [float(v) for v in b.xyxy[0].tolist()]
             geom = unproject_box(rgb, depth, cam_pos, cam_mat, fovy_deg, xyxy)
             if geom is None:

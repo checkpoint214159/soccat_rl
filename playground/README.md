@@ -174,6 +174,8 @@ curl -XPOST localhost:8765/go_to_object -d '{"id":"ball_blue","wait":true}'
 
 YOLO-World is queried with text classes, then each box is placed with the same depth unprojection as
 the colour detector, so `ObjectMemory`, `find` and `go_to_object` see the same detection dicts.
+`find` adds its query to the classes only while it looks, and keeps the object memory. An object found that
+way keeps its last seen position; add the query to `queries` to keep tracking it.
 Known playground prop queries keep ids such as `ball_blue`. Other queries (`bottle`, `cup`, `person`)
 keep that name as the kind and id, and are not remapped onto a cube or ball by height.
 On the playground's flat-coloured primitives it is weaker than the colour blobs (balls are the

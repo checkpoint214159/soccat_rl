@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import atexit
 import collections
+import contextlib
 import itertools
 import json
 import math
@@ -835,6 +836,8 @@ class SimCore:
         self.detector_name = "color"
         self.yolo = None
         self.yolo_queries = list(yolo_queries) if yolo_queries else None
+        self._find_queries: list[str] = []             # classes added only while a find_object() is looking
+        self._queries_lock = threading.Lock()
         self.yolo_conf, self.yolo_imgsz = float(yolo_conf), int(yolo_imgsz)
         self.set_detector(detector, yolo_queries)
         self.mic = {"mode": "off", "hold_until": 0.0, "status": "voice off (needs agent.py --voice)"}
@@ -2327,29 +2330,50 @@ class SimCore:
             from yolo_world import YoloWorldDetector
             if self.yolo is None:
                 self.yolo = YoloWorldDetector(self.yolo_queries, conf=self.yolo_conf, imgsz=self.yolo_imgsz)
-            elif self.yolo_queries:
-                self.yolo.set_queries(self.yolo_queries)
+            with self._queries_lock:
+                self._apply_queries()
         self.detector_name = name
         self.memory.clear()
         return {"detector": self.detector_name, "queries": self.yolo_queries}
 
+    def _apply_queries(self):
+        """Give YOLO-World the configured classes plus those of any find in progress (hold _queries_lock)."""
+        from yolo_world import DEFAULT_QUERIES
+        names = list(dict.fromkeys(self._find_queries + (self.yolo_queries or list(DEFAULT_QUERIES))))
+        if names != self.yolo.queries:
+            self.yolo.set_queries(names)
+
+    @contextlib.contextmanager
+    def _also_looking_for(self, query: str):
+        """Add `query` to YOLO-World's classes for the duration; the configured list stays as it is."""
+        if self.detector_name != "yolo-world":
+            yield
+            return
+        with self._queries_lock:
+            self._find_queries.append(query)
+        try:
+            with self._queries_lock:
+                self._apply_queries()
+            yield
+        finally:
+            with self._queries_lock:
+                self._find_queries.remove(query)
+                self._apply_queries()
+
     def find_object(self, query: str, look: bool = True) -> dict:
-        """Find a named object with the current eye detector. YOLO-World uses `query` as its text class."""
+        """Find a named object with the current eye detector. YOLO-World looks for `query` as an extra text class
+        during this call only. The object memory is kept."""
         query = str(query).strip()
         if not query:
             raise ValueError("find needs a name, e.g. 'blue ball'")
         self.perception_mode = "eye"
-        if self.detector_name == "yolo-world":
-            extra = [query]
-            if self.yolo_queries:
-                extra += [q for q in self.yolo_queries if q != query]
-            self.set_detector("yolo-world", extra)
-        if look:
-            started = self.look_around(1.0)
-            info = self.wait(started["id"], timeout=40)
-        else:
-            info = None
-            self.perceive()
+        info = None
+        with self._also_looking_for(query):
+            if look:
+                started = self.look_around(1.0)
+                info = self.wait(started["id"], timeout=40)
+            else:
+                self.perceive()
         words = query.lower().replace("_", " ").split()
         hits = []
         for oid, o in self.memory.objects.items():
@@ -2365,7 +2389,9 @@ class SimCore:
         f = self.eye_rgbd(640, 480) if self.detector_name == "yolo-world" else self.eye_rgbd()
         f["cam_pos"][2] -= self.ground()              # heights above what it stands on
         cut = []   # blobs cut off by the image edge: no size or label, but they show where a big object is
+        asked = None   # the text classes of this look (None: the colour detector, which looks for everything it knows)
         if self.detector_name == "yolo-world":
+            asked = set(self.yolo.queries)
             dets = self.yolo.detect(f["rgb"], f["depth"], f["cam_pos"], f["cam_mat"], f["fovy"], cut)
         else:
             dets = detect(f["rgb"], f["depth"], f["cam_pos"], f["cam_mat"], f["fovy"], cut)
@@ -2386,7 +2412,7 @@ class SimCore:
                 return False
             return f["depth"][int(v), int(u)] > -c[2] - 0.05
         with self.lock:
-            self.memory.update(dets, f["t"], in_view)
+            self.memory.update(dets, f["t"], in_view, asked)
         return dets
 
     def _perception_worker(self, hz=4.0):

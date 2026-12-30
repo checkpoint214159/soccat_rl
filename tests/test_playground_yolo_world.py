@@ -157,6 +157,50 @@ def test_cut_off_box_gets_its_real_position_or_is_left_out(monkeypatch, tmp_path
     assert cut == []                              # no usable depth: no made-up position
 
 
+def test_find_keeps_the_memory_and_the_configured_queries(monkeypatch, tmp_path):
+    pytest.importorskip("mujoco")
+    from policies import PolicyRegistry
+    from sim import SimCore
+
+    policies = PolicyRegistry(ROOT / "playground" / "policies_v15.json")
+    if not policies.specs:
+        pytest.skip("the trained models are not here")
+    sim = SimCore(policies, seed=0, firm_floor=True)
+    asked = []
+
+    class Fake:
+        queries = ["red cube"]
+
+        def set_queries(self, names):
+            self.queries = list(names)
+
+        def detect(self, *_):
+            asked.append(list(self.queries))
+            return [{"id": q, "kind": q, "color": "unknown", "query": q, "position": [0.5, 0.0, 0.05],
+                     "half_m": 0.03, "height_m": 0.1} for q in self.queries if q == "bottle"]
+
+    try:
+        sim.yolo, sim.yolo_queries, sim.detector_name = Fake(), ["red cube"], "yolo-world"
+        sim.memory.update([{"id": "ball_blue", "kind": "ball", "color": "blue", "position": [-1.0, 0.0, 0.03],
+                            "half_m": 0.03, "height_m": 0.06}], 0.0)
+        assert sim.find_object("bottle", look=False)["found"] == ["bottle"]
+        assert ["bottle", "red cube"] in asked
+        assert sim.yolo.queries == sim.yolo_queries == ["red cube"]
+        assert "ball_blue" in sim.memory.objects
+        for _ in range(4):                        # looks that no longer ask for it do not make it "gone"
+            sim.perceive()
+        assert "bottle" in sim.memory.objects
+
+        def fail(*_):
+            raise RuntimeError("no image")
+        monkeypatch.setattr(sim, "perceive", fail)
+        with pytest.raises(RuntimeError):
+            sim.find_object("cup", look=False)
+        assert sim.yolo.queries == ["red cube"]
+    finally:
+        sim.close()
+
+
 def test_color_detector_still_labels_a_red_blob():
     H, W = 80, 80
     rgb = np.full((H, W, 3), 40, np.uint8)
@@ -214,6 +258,10 @@ def test_yolo_world_finds_a_named_ball_when_installed():
     assert found["found"], found
     oid = found["found"][0]
     assert "ball" in oid
+    # another name works for one call, and the detector still finds its own classes afterwards
+    sim.find_object("green crate", look=False)
+    assert sim.yolo.queries == sim.yolo_queries == ["blue ball", "red cube"]
+    assert oid in [d["id"] for d in sim.perceive()]
     # go_to_object must accept the remembered id
     sim.object_xy(oid)
 

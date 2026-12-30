@@ -120,9 +120,10 @@ class ObjectMemory:
     def __init__(self):
         self.objects: dict[str, dict] = {}
 
-    def update(self, detections: list[dict], t: float, fov_check=None):
+    def update(self, detections: list[dict], t: float, fov_check=None, asked: set[str] | None = None):
         """Associate each detection with a remembered object of the same colour within 10 cm (whatever kind it
-        was labelled), so one odd view cannot create a phantom; the kind is a running vote over views."""
+        was labelled), so one odd view cannot create a phantom; the kind is a running vote over views.
+        `asked`: the text queries of this look; an object found by another query is not missed for being unseen."""
         seen = set()
         for d in detections:
             p = np.array(d["position"])
@@ -163,7 +164,9 @@ class ObjectMemory:
                                  "position": [float(v) for v in p], "last_seen_s": t}
             seen.add(oid)
         if fov_check is not None:   # an object that should be in view but was not seen is gone (moved / removed)
-            for oid in [k for k, o in self.objects.items() if k not in seen and fov_check(o["position"])]:
+            for oid in [k for k, o in self.objects.items() if k not in seen
+                        and (asked is None or o.get("query") is None or o["query"] in asked)
+                        and fov_check(o["position"])]:
                 self.objects[oid]["missing"] = self.objects[oid].get("missing", 0) + 1
                 if self.objects[oid]["missing"] >= 3:
                     del self.objects[oid]
