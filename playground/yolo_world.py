@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import os
+import shutil
 import threading
 from pathlib import Path
 
@@ -224,7 +225,7 @@ class YoloWorldDetector:
             self.model = YOLOWorld(WEIGHTS_NAME)
             downloaded = Path(WEIGHTS_NAME)
             if downloaded.exists() and downloaded.resolve() != path.resolve():
-                downloaded.replace(path)
+                shutil.move(downloaded, path)   # not Path.replace: the cache may be on another filesystem
                 self.model = YOLOWorld(str(path))
         self.conf = float(conf)
         self.imgsz = int(imgsz)

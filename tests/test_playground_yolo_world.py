@@ -1,4 +1,6 @@
 """YOLO-World playground detector: default colour path stays the same; optional detector plugs in."""
+import errno
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -211,6 +213,26 @@ def test_cut_off_box_gets_its_real_position_or_is_left_out(monkeypatch, tmp_path
     cut = []
     yolo.detect(rgb, np.full((80, 80), 5.0, np.float32), CAM_POS, CAM_MAT, 70.0, cut)
     assert cut == []                              # no usable depth: no made-up position
+
+
+def test_downloaded_weights_move_across_filesystems(monkeypatch, tmp_path):
+    def exdev(*_, **__):
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    def download(path):
+        if path == yolo_world.WEIGHTS_NAME:
+            Path(path).write_bytes(b"weights")
+        return _Model([])
+
+    work, cache = tmp_path / "work", tmp_path / "cache"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLOWorld=download))
+    monkeypatch.setattr(yolo_world, "_configure_ultralytics", lambda: None)
+    monkeypatch.setattr(os, "rename", exdev)
+    monkeypatch.setattr(os, "replace", exdev)
+    yolo_world.YoloWorldDetector(["cube"], weights=cache / "w.pt")
+    assert (cache / "w.pt").read_bytes() == b"weights" and not list(work.iterdir())
 
 
 def test_find_keeps_the_memory_and_the_configured_queries(monkeypatch, tmp_path):
