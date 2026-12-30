@@ -58,6 +58,62 @@ def test_color_blobs_2d_finds_a_saturated_square():
     assert iou(blobs[0]["bbox"], [12, 10, 28, 25]) > 0.8
 
 
+def test_coco_downloads_are_https_and_opt_in(monkeypatch, tmp_path, capsys):
+    import json
+    import zipfile
+
+    import eval_real_photos as ev
+
+    cache, out, urls = tmp_path / "coco", tmp_path / "out", []
+    name = "000000000001.jpg"
+    instances = {"categories": [{"id": 1, "name": "cup"}], "images": [{"id": 1, "file_name": name}],
+                 "annotations": [{"image_id": 1, "category_id": 1, "bbox": [0, 0, 20, 20]}]}
+
+    def fake_urlretrieve(url, dest):
+        urls.append(url)
+        if url == ev.ANNOT_URL:
+            with zipfile.ZipFile(dest, "w") as zf:
+                zf.writestr("annotations/instances_val2017.json", json.dumps(instances))
+        else:
+            Path(dest).write_bytes(b"jpg")
+
+    def no_detector(*_, **__):
+        raise AssertionError("the detector must not load before the images are there")
+
+    monkeypatch.setattr(ev, "CACHE", cache)
+    monkeypatch.setattr(ev, "urlretrieve", fake_urlretrieve)
+    monkeypatch.setattr(yolo_world, "YoloWorldDetector", no_detector)
+
+    with pytest.raises(SystemExit) as e:
+        ev.main(["--help"])
+    assert e.value.code == 0 and "--download-coco" in capsys.readouterr().out
+    # nothing cached: the command and the helpers all refuse, and leave no files behind
+    with pytest.raises(SystemExit, match="--download-coco.*240 MB"):
+        ev.main([str(out)])
+    for helper in (ev.ensure_annotations, ev.load_subset, lambda: ev.ensure_image(name)):
+        with pytest.raises(ev.CocoNotCached, match="--download-coco"):
+            helper()
+    assert urls == [] and not cache.exists() and not out.exists()
+
+    ev.ensure_annotations(download=True)
+    assert urls == [ev.ANNOT_URL]
+    # annotations cached, image missing
+    with pytest.raises(SystemExit, match=f"{name}.*--download-coco"):
+        ev.main([str(out)])
+    assert urls == [ev.ANNOT_URL] and not out.exists()
+
+    ev.ensure_image(name, download=True)
+    assert len(urls) == 2 and all(u.startswith("https://") for u in urls)
+    # everything cached: no opt-in needed
+    assert [r["file_name"] for r in ev.load_subset()] == [name]
+    assert ev.ensure_image(name).read_bytes() == b"jpg"
+    # the command gets as far as the detector, with and without the flag, and makes the output directory
+    for flags in ([], ["--download-coco"]):
+        with pytest.raises(AssertionError, match="detector"):
+            ev.main([str(out), *flags])
+    assert len(urls) == 2 and out.is_dir()
+
+
 def test_color_from_crop_matches_playground_red():
     crop = np.zeros((12, 12, 3), np.uint8)
     crop[:] = (230, 50, 50)

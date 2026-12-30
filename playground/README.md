@@ -180,8 +180,8 @@ Known playground prop queries keep ids such as `ball_blue`. Other queries (`bott
 keep that name as the kind and id, and are not remapped onto a cube or ball by height.
 On the playground's flat-coloured primitives it is weaker than the colour blobs (balls are the
 easiest; small cubes and the screwdriver are often missed). Real photos such as Ultralytics'
-`bus.jpg` still detect people and the bus. `playground/eval_real_photos.py` downloads a small
-COCO val2017 subset and compares 2D boxes only.
+`bus.jpg` still detect people and the bus. `playground/eval_real_photos.py` compares 2D
+boxes only on a small cached COCO val2017 subset (`--download-coco` fetches it, ~240 MB).
 
 ## Copying a person (arms and head)
 

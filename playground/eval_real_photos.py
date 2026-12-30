@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """2D comparison on a small COCO val2017 subset: YOLO-World vs colour blobs.
 
-Photos have no depth, so this scores boxes only. The script downloads annotations
-and a modest image subset into ~/.cache/soccat-coco/; nothing from COCO is committed.
+Photos have no depth, so this scores boxes only. COCO annotations and a modest image subset
+are read from ~/.cache/soccat-coco/; nothing from COCO is committed. If they are not cached the
+script stops with an error, unless --download-coco allows fetching them over HTTPS (the
+annotation zip is ~240 MB).
 
-    PYTHONPATH=src:playground python playground/eval_real_photos.py
+    PYTHONPATH=src:playground python playground/eval_real_photos.py [OUT_DIR] [--download-coco]
 """
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 import zipfile
@@ -24,8 +27,10 @@ sys.path.insert(0, str(HERE))
 from perception import COLOR_RGB, MIN_PIXELS, REF_HUE, _hue  # noqa: E402
 
 CACHE = Path.home() / ".cache" / "soccat-coco"
-ANNOT_URL = "http://images.cocodataset.org/annotations/annotations_trainval2017.zip"
-IMAGE_URL = "http://images.cocodataset.org/val2017/{name}"
+# images.cocodataset.org has no matching certificate; its S3 bucket serves the same files over HTTPS
+COCO_URL = "https://s3.amazonaws.com/images.cocodataset.org"
+ANNOT_URL = f"{COCO_URL}/annotations/annotations_trainval2017.zip"
+IMAGE_URL = COCO_URL + "/val2017/{name}"
 CLASSES = ("bottle", "cup", "laptop", "person", "chair")
 N_IMAGES = 24
 IOU_THR = 0.50
@@ -76,13 +81,20 @@ def color_blobs_2d(rgb: np.ndarray) -> list[dict]:
     return out
 
 
-def ensure_annotations() -> Path:
-    CACHE.mkdir(parents=True, exist_ok=True)
+class CocoNotCached(FileNotFoundError):
+    """A COCO file is not in the cache and downloading was not allowed."""
+
+
+def ensure_annotations(download: bool = False) -> Path:
     inst = CACHE / "instances_val2017.json"
     if inst.exists():
         return inst
     zpath = CACHE / "annotations_trainval2017.zip"
     if not zpath.exists():
+        if not download:
+            raise CocoNotCached(f"COCO annotations are not cached in {CACHE}; "
+                                "pass --download-coco to download them (~240 MB)")
+        CACHE.mkdir(parents=True, exist_ok=True)
         print(f"downloading {ANNOT_URL}", flush=True)
         urlretrieve(ANNOT_URL, zpath)
     with zipfile.ZipFile(zpath) as zf:
@@ -90,16 +102,19 @@ def ensure_annotations() -> Path:
     return inst
 
 
-def ensure_image(file_name: str) -> Path:
+def ensure_image(file_name: str, download: bool = False) -> Path:
     dest = CACHE / "val2017" / file_name
-    dest.parent.mkdir(parents=True, exist_ok=True)
     if not dest.exists():
+        if not download:
+            raise CocoNotCached(f"COCO image {file_name} is not cached in {dest.parent}; "
+                                "pass --download-coco to download the missing images")
+        dest.parent.mkdir(parents=True, exist_ok=True)
         urlretrieve(IMAGE_URL.format(name=file_name), dest)
     return dest
 
 
-def load_subset(n: int = N_IMAGES) -> list[dict]:
-    data = json.loads(ensure_annotations().read_text())
+def load_subset(n: int = N_IMAGES, download: bool = False) -> list[dict]:
+    data = json.loads(ensure_annotations(download).read_text())
     id2name = {c["id"]: c["name"] for c in data["categories"]}
     images = {im["id"]: im for im in data["images"]}
     by_image: dict[int, list] = defaultdict(list)
@@ -259,16 +274,26 @@ def summarize(rows: list[dict], key: str) -> dict:
     }
 
 
-def main():
-    out_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else CACHE / "eval_out"
+def main(argv: list[str] | None = None):
+    parser = argparse.ArgumentParser(description="Compare YOLO-World and colour blobs on a COCO val2017 subset.")
+    parser.add_argument("out_dir", nargs="?", type=Path, default=CACHE / "eval_out",
+                        help="where the report and example images go (default: %(default)s)")
+    parser.add_argument("--download-coco", action="store_true",
+                        help="download missing COCO files over HTTPS (annotations are ~240 MB)")
+    args = parser.parse_args(argv)
+    try:
+        subset = load_subset(N_IMAGES, download=args.download_coco)
+        # all images before the detector, which may fetch its own weights
+        paths = [ensure_image(item["file_name"], download=args.download_coco) for item in subset]
+    except CocoNotCached as e:
+        sys.exit(f"error: {e}")
+    out_dir = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
-    subset = load_subset(N_IMAGES)
     from yolo_world import YoloWorldDetector
     yolo = YoloWorldDetector(list(CLASSES), conf=YOLO_CONF, imgsz=YOLO_IMGSZ)
     rows = []
     examples = []
-    for item in subset:
-        path = ensure_image(item["file_name"])
+    for item, path in zip(subset, paths):
         rgb = np.array(Image.open(path).convert("RGB"))
         color_dets = color_blobs_2d(rgb)
         yolo_dets = yolo_boxes(yolo.model, rgb)
