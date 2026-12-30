@@ -26,6 +26,9 @@ KIND_WORDS = {
     "small_cube": "small_cube", "big_ball": "big_ball", "big_box": "big_box", "big_crate": "big_crate",
 }
 COLOR_WORDS = tuple(COLOR_RGB)
+# a depth jump (m, or this share of the depth: far pixels are further apart) separates object and background;
+# the object covers at least this share of its box's usable pixels
+DEPTH_JUMP, DEPTH_JUMP_REL, FOREGROUND_SHARE = 0.04, 0.05, 0.2
 
 
 def cache_dir() -> Path:
@@ -114,6 +117,23 @@ def kind_from_height(top: float, hint: str | None) -> tuple[str, float]:
     return kind, half
 
 
+def foreground(d: np.ndarray, valid: np.ndarray) -> np.ndarray:
+    """`valid` without the background seen around / behind the box's object.
+
+    Sorted depths split into clusters wherever they jump by more than a few cm; the nearest cluster holding a fair
+    share of the pixels is the object. Splitting at jumps, rather than a fixed band, keeps deep objects whole.
+    """
+    z = np.sort(d[valid])
+    if z.size == 0:
+        return valid
+    cuts = np.flatnonzero(np.diff(z) > np.maximum(DEPTH_JUMP, DEPTH_JUMP_REL * z[:-1])) + 1
+    clusters = np.split(z, cuts)
+    main = next((c for c in clusters if c.size >= FOREGROUND_SHARE * z.size), None)
+    if main is None:
+        main = max(clusters, key=len)
+    return valid & (d >= main[0]) & (d <= main[-1])
+
+
 def box_points(depth, cam_pos, cam_mat, fovy_deg, xyxy):
     """The part of a pixel box inside the image: (its slice, a world point per pixel, mask of the object's pixels
     above the floor)."""
@@ -128,7 +148,7 @@ def box_points(depth, cam_pos, cam_mat, fovy_deg, xyxy):
     pc = np.stack([(u - W / 2 + 0.5) / f * d, -(v - H / 2 + 0.5) / f * d, -d], -1)
     pw = pc @ cam_mat.T + cam_pos
     valid = (d > 0.02) & (d < MAX_RANGE) & (pw[..., 2] > FLOOR_EPS)
-    return sl, pw, valid
+    return sl, pw, foreground(d, valid)
 
 
 def cut_off_box(rgb, depth, cam_pos, cam_mat, fovy_deg, xyxy, color: str | None = None) -> dict | None:

@@ -93,6 +93,28 @@ CAM_MAT = np.array([[0.0, 0.0, -1.0],
                     [0.0, 1.0, 0.0]])
 
 
+def test_unproject_box_ignores_the_background_behind_the_object():
+    rgb = np.zeros((80, 80, 3), np.uint8)
+    rgb[30:50, 30:50] = (50, 100, 240)
+    alone = np.full((80, 80), 5.0, np.float32)    # beyond the camera's range: nothing there
+    alone[30:50, 30:50] = 0.40
+    behind = alone.copy()
+    behind[behind == 5.0] = 1.5                   # a wall, in more than half of the box
+    want = unproject_box(rgb, alone, CAM_POS, CAM_MAT, 70.0, [24, 24, 55, 55])
+    got = unproject_box(rgb, behind, CAM_POS, CAM_MAT, 70.0, [24, 24, 55, 55])
+    assert want["pixels"] == 400
+    assert got == want
+
+
+def test_unproject_box_keeps_the_whole_of_a_deep_object():
+    """No fixed depth band: a surface that recedes smoothly is one object, however deep."""
+    rgb = np.zeros((80, 80, 3), np.uint8)
+    depth = np.full((80, 80), 1.5, np.float32)
+    depth[30:50, 30:50] = np.linspace(0.40, 0.65, 20)
+    hit = unproject_box(rgb, depth, CAM_POS, CAM_MAT, 70.0, [30, 30, 49, 49])
+    assert hit["pixels"] == 400 and hit["deep_m"] > 0.2
+
+
 class _Model:
     """Stands in for ultralytics' model: always returns `boxes` = [(class index, xyxy)]."""
 
