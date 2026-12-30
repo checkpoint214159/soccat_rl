@@ -165,6 +165,9 @@ Limits:
 and the CLIP package Ultralytics installs on first run. Weights download to `~/.cache/soccat-yolo/`
 (or `SOCCAT_YOLO_WEIGHTS`); do not commit them.
 
+*Licence:* Ultralytics is AGPL-3.0, while this repo is Apache-2.0. It is optional and not vendored here;
+whether its licence is acceptable is worth a team decision before relying on it.
+
 ```
 uv run playground/run.py --viewer none --detector yolo-world --yolo-queries "blue ball,red cube"
 curl -XPOST localhost:8765/perception -d '{"mode":"eye","detector":"yolo-world","queries":["blue ball"]}'
