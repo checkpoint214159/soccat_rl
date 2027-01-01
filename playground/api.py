@@ -30,6 +30,28 @@ def _waited(sim: SimCore, info: dict, body: dict) -> dict:
     return {"behaviour": info}
 
 
+def _set_perception(sim: SimCore, b: dict) -> dict:
+    if b.get("detector"):
+        queries = b.get("queries")
+        if isinstance(queries, str):
+            queries = [q.strip() for q in queries.split(",")]
+        sim.set_detector(b["detector"], queries)
+    elif b.get("queries") is not None:
+        queries = b["queries"]
+        if isinstance(queries, str):
+            queries = [q.strip() for q in queries.split(",")]
+        if sim.detector_name == "yolo-world":
+            sim.set_detector("yolo-world", queries)
+        else:
+            sim.yolo_queries = queries
+    if b.get("mode") in ("eye", "truth"):
+        sim.perception_mode = b["mode"]
+    if b.get("forget"):
+        sim.memory.clear()
+    return {"mode": sim.perception_mode, "detector": sim.detector_name,
+            "queries": sim.yolo_queries, "seen": list(sim.memory.objects)}
+
+
 def _set_camera(sim: SimCore, b: dict) -> dict:
     if sim.camera_setter is None:
         raise RuntimeError("no viewer is attached that can move the camera")
@@ -79,9 +101,8 @@ ROUTES = {
     "steps": lambda s, b: s.place_steps(b.get("x"), b.get("y"), b.get("yaw_deg"), bool(b.get("remove", False))),
     "stairs_mode": lambda s, b: s.set_stairs_mode(b.get("enabled", True)),
     "look_around": lambda s, b: _waited(s, s.look_around(b.get("turns", 1.0)), b),
-    "perception": lambda s, b: (setattr(s, "perception_mode", b.get("mode", "eye")) if b.get("mode") in ("eye", "truth")
-                                else None, s.memory.clear() if b.get("forget") else None,
-                                {"mode": s.perception_mode, "seen": list(s.memory.objects)})[2],
+    "perception": lambda s, b: _set_perception(s, b),
+    "find": lambda s, b: s.find_object(b.get("query") or b.get("name") or b.get("id"), bool(b.get("look", True))),
     "perceive": lambda s, b: {"detections": s.perceive(), "memory": s._objects_info()},
     "turn": lambda s, b: _waited(s, s.turn_to(b["heading_deg"], b.get("relative", False)), b),
     "wait": lambda s, b: s.wait(b.get("id"), float(b.get("timeout", 60))),

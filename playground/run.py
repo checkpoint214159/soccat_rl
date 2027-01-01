@@ -37,6 +37,12 @@ def main():
     ap.add_argument("--vin", type=float, default=7.4)
     ap.add_argument("--port", type=int, default=8080, help="viewer port")
     ap.add_argument("--api-port", type=int, default=8765)
+    ap.add_argument("--detector", choices=["color", "yolo-world"], default="color",
+                    help="eye detector: colour blobs (default) or optional YOLO-World")
+    ap.add_argument("--yolo-queries", default=None,
+                    help="comma-separated YOLO-World text queries, e.g. 'red cube,blue ball'")
+    ap.add_argument("--yolo-conf", type=float, default=0.10)
+    ap.add_argument("--yolo-imgsz", type=int, default=1280)
     args = ap.parse_args()
 
     if args.viewer != "native":
@@ -51,8 +57,11 @@ def main():
     reg = PolicyRegistry(Path(args.policies), [Path(p) for p in args.policy_dir])
     if not reg.names():
         sys.exit("no policies found (check playground/policies.json paths or pass --policy-dir)")
+    queries = [q.strip() for q in args.yolo_queries.split(",")] if args.yolo_queries else None
     sim = SimCore(reg, args.policy, plastic_gears=args.plastic_gears, vin=args.vin, mass_kg=args.mass_kg,
-                  robot=args.robot, firm_floor=not args.soft_floor, servo=args.servo, servo_kp=args.servo_kp)
+                  robot=args.robot, firm_floor=not args.soft_floor, servo=args.servo, servo_kp=args.servo_kp,
+                  detector=args.detector, yolo_queries=queries, yolo_conf=args.yolo_conf,
+                  yolo_imgsz=args.yolo_imgsz)
     stop = threading.Event()
     threading.Thread(target=sim.run, args=(stop,), daemon=True).start()
     serve(sim, port=args.api_port)

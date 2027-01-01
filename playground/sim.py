@@ -10,7 +10,9 @@ forward = the robot's heading, left = 90 deg counter-clockwise from it.
 
 from __future__ import annotations
 
+import atexit
 import collections
+import contextlib
 import itertools
 import json
 import math
@@ -20,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+import weakref
 from pathlib import Path
 
 import mujoco
@@ -302,7 +305,9 @@ class PushObject(Behavior):
         """Eye mode: the remembered object. Its label can change with the view (crate / big_crate), its colour not."""
         o = sim.memory.objects.get(self.oid)
         if o is None:
-            same = [v for v in sim.memory.objects.values() if v["color"] == self.oid.rsplit("_", 1)[-1]
+            suffix = self.oid.rsplit("_", 1)[-1]
+            same = [v for v in sim.memory.objects.values()
+                    if (v["color"] == suffix or v["kind"] == self.oid or v["id"] == self.oid)
                     and v["last_seen_s"] >= self.t_start]
             o = max(same, key=lambda v: v["last_seen_s"]) if same else None
             if o is not None:
@@ -760,10 +765,27 @@ class GetUpRoutines:
 
 # ----------------------------------------------------------------------------------------------
 
+_OPEN_SIMS: weakref.WeakSet = weakref.WeakSet()   # sims whose worker threads are running
+
+
+def _close_open_sims(timeout=15.0):
+    """At interpreter exit: stop every sim's workers. A thread still inside GL or torch by then crashes the process."""
+    sims, deadline = list(_OPEN_SIMS), time.monotonic() + timeout
+    for s in sims:
+        s._closing.set()   # all at once, so they wind down in parallel
+    for s in sims:
+        s.close(max(0.0, deadline - time.monotonic()))
+
+
+atexit.register(_close_open_sims)
+
+
 class SimCore:
     def __init__(self, registry: PolicyRegistry, policy: str | None = None, plastic_gears=False,
                  vin=7.4, mass_kg=None, seed=0, robot: str = DEFAULT_ROBOT,
-                 firm_floor: bool = False, servo: str = "xl330", servo_kp: float | None = None):
+                 firm_floor: bool = False, servo: str = "xl330", servo_kp: float | None = None,
+                 detector: str = "color", yolo_queries: list[str] | None = None,
+                 yolo_conf: float = 0.10, yolo_imgsz: int = 1280):
         self.servo, self.servo_kp = servo, servo_kp
         self.registry = registry
         self.spec = get_spec(robot)
@@ -811,6 +833,13 @@ class SimCore:
         # head camera has seen (perception.py), remembered in world coordinates
         self.perception_mode = "truth"
         self.memory = ObjectMemory()
+        self.detector_name = "color"
+        self.yolo = None
+        self.yolo_queries = list(yolo_queries) if yolo_queries else None
+        self._find_queries: list[str] = []             # classes added only while a find_object() is looking
+        self._queries_lock = threading.Lock()
+        self.yolo_conf, self.yolo_imgsz = float(yolo_conf), int(yolo_imgsz)
+        self.set_detector(detector, yolo_queries)
         self.mic = {"mode": "off", "hold_until": 0.0, "status": "voice off (needs agent.py --voice)"}
         self.steps: tuple | None = None                # (x, y, yaw) of the steps while they are out
         self.people: dict[str, tuple] = {}             # stand-ins that are out: name -> (x, y, yaw, height)
@@ -823,8 +852,21 @@ class SimCore:
         self.reset_robot(0.0, 0.0, 0.0)
         self.log(f"policy {self.policy.name} loaded")
         self._render_q: queue.Queue = queue.Queue()
-        threading.Thread(target=self._render_worker, daemon=True).start()
-        threading.Thread(target=self._perception_worker, daemon=True).start()
+        self._closing = threading.Event()
+        self._render_thread = threading.Thread(target=self._render_worker, daemon=True)
+        self._perception_thread = threading.Thread(target=self._perception_worker, daemon=True)
+        _OPEN_SIMS.add(self)
+        self._render_thread.start()
+        self._perception_thread.start()
+
+    def close(self, timeout=15.0):
+        """Stop the perception and render threads (also done at exit). No more images after this. Safe to repeat."""
+        deadline = time.monotonic() + timeout
+        self._closing.set()
+        self._perception_thread.join(max(0.0, deadline - time.monotonic()))   # first: it needs the render thread
+        self._render_q.put(None)
+        self._render_thread.join(max(0.0, deadline - time.monotonic()))
+        _OPEN_SIMS.discard(self)
 
     # -- model ---------------------------------------------------------------------------------
     def _build(self, plastic, vin, mass_kg, seed):
@@ -2251,21 +2293,108 @@ class SimCore:
         }
 
     # -- offscreen rendering for the LLM -------------------------------------------------------
+    def _request_render(self, request: tuple):
+        if self._closing.is_set():
+            raise RuntimeError("the simulator is closed")
+        self._render_q.put(request)
+
+    def _new_renderer(self, w: int, h: int) -> mujoco.Renderer:
+        self.model.vis.global_.offwidth = max(self.model.vis.global_.offwidth, w)
+        self.model.vis.global_.offheight = max(self.model.vis.global_.offheight, h)
+        r = mujoco.Renderer(self.model, h, w)
+        # MuJoCo's EGL backend registers its own exit hook with the first context, and exit hooks run last-in
+        # first-out: move ours after it, so the renderers are closed before the display goes away
+        atexit.unregister(_close_open_sims)
+        atexit.register(_close_open_sims)
+        return r
+
     def eye_rgbd(self, width=320, height=240, timeout=10.0) -> dict:
         done, box = threading.Event(), {}
-        self._render_q.put(("eye_rgbd", int(width), int(height), box, done))
+        self._request_render(("eye_rgbd", int(width), int(height), box, done))
         if not done.wait(timeout):
             raise TimeoutError("render timed out")
         if "error" in box:
             raise RuntimeError(box["error"])
         return box
 
+    def set_detector(self, name: str = "color", queries: list[str] | None = None) -> dict:
+        """Switch the eye detector. 'color' is the default blob detector; 'yolo-world' is optional."""
+        name = (name or "color").strip().lower().replace("_", "-")
+        if name in ("colour", "blob", "color-blob"):
+            name = "color"
+        if name not in ("color", "yolo-world"):
+            raise ValueError("detector must be 'color' or 'yolo-world'")
+        if queries is not None:
+            self.yolo_queries = [q.strip() for q in queries if q and str(q).strip()]
+        if name == "yolo-world":
+            from yolo_world import YoloWorldDetector
+            if self.yolo is None:
+                self.yolo = YoloWorldDetector(self.yolo_queries, conf=self.yolo_conf, imgsz=self.yolo_imgsz)
+            with self._queries_lock:
+                self._apply_queries()
+        self.detector_name = name
+        self.memory.clear()
+        return {"detector": self.detector_name, "queries": self.yolo_queries}
+
+    def _apply_queries(self):
+        """Give YOLO-World the configured classes plus those of any find in progress (hold _queries_lock)."""
+        from yolo_world import DEFAULT_QUERIES
+        names = list(dict.fromkeys(self._find_queries + (self.yolo_queries or list(DEFAULT_QUERIES))))
+        if names != self.yolo.queries:
+            self.yolo.set_queries(names)
+
+    @contextlib.contextmanager
+    def _also_looking_for(self, query: str):
+        """Add `query` to YOLO-World's classes for the duration; the configured list stays as it is."""
+        if self.detector_name != "yolo-world":
+            yield
+            return
+        with self._queries_lock:
+            self._find_queries.append(query)
+        try:
+            with self._queries_lock:
+                self._apply_queries()
+            yield
+        finally:
+            with self._queries_lock:
+                self._find_queries.remove(query)
+                self._apply_queries()
+
+    def find_object(self, query: str, look: bool = True) -> dict:
+        """Find a named object with the current eye detector. YOLO-World looks for `query` as an extra text class
+        during this call only. The object memory is kept."""
+        query = str(query).strip()
+        if not query:
+            raise ValueError("find needs a name, e.g. 'blue ball'")
+        self.perception_mode = "eye"
+        info = None
+        with self._also_looking_for(query):
+            if look:
+                started = self.look_around(1.0)
+                info = self.wait(started["id"], timeout=40)
+            else:
+                self.perceive()
+        words = query.lower().replace("_", " ").split()
+        hits = []
+        for oid, o in self.memory.objects.items():
+            blob = f"{oid} {o.get('kind', '')} {o.get('color', '')} {o.get('query', '')} {o.get('label', '')}".lower()
+            if all(w in blob or w in oid for w in words if w not in ("a", "the")):
+                hits.append(oid)
+        return {"query": query, "found": hits, "seen": list(self.memory.objects),
+                "detector": self.detector_name, "look": info}
+
     def perceive(self) -> list[dict]:
         """One look through the head camera: detections (world positions), and update the memory."""
-        f = self.eye_rgbd()
+        # Colour blobs were tuned at 320x240; YOLO-World is more reliable on a larger eye frame.
+        f = self.eye_rgbd(640, 480) if self.detector_name == "yolo-world" else self.eye_rgbd()
         f["cam_pos"][2] -= self.ground()              # heights above what it stands on
         cut = []   # blobs cut off by the image edge: no size or label, but they show where a big object is
-        dets = detect(f["rgb"], f["depth"], f["cam_pos"], f["cam_mat"], f["fovy"], cut)
+        asked = None   # the text classes of this look (None: the colour detector, which looks for everything it knows)
+        if self.detector_name == "yolo-world":
+            asked = set(self.yolo.queries)
+            dets = self.yolo.detect(f["rgb"], f["depth"], f["cam_pos"], f["cam_mat"], f["fovy"], cut)
+        else:
+            dets = detect(f["rgb"], f["depth"], f["cam_pos"], f["cam_mat"], f["fovy"], cut)
         b = self.behavior
         if isinstance(b, PushObject):
             mine = [c for c in cut if c["color"] == b.oid.rsplit("_", 1)[-1] and c["range_m"] < 0.35]
@@ -2283,23 +2412,24 @@ class SimCore:
                 return False
             return f["depth"][int(v), int(u)] > -c[2] - 0.05
         with self.lock:
-            self.memory.update(dets, f["t"], in_view)
+            self.memory.update(dets, f["t"], in_view, asked)
         return dets
 
     def _perception_worker(self, hz=4.0):
-        while True:
-            time.sleep(1.0 / hz)
+        while not self._closing.wait(1.0 / hz):
             if self.perception_mode == "eye" and not self.paused:
                 try:
                     self.perceive()
                 except Exception as e:  # noqa: BLE001
+                    if self._closing.is_set():
+                        return
                     self.log(f"perception error: {type(e).__name__}: {e}")
-                    time.sleep(2.0)
+                    self._closing.wait(2.0)
 
     def render(self, view="user", width=640, height=480, timeout=10.0) -> bytes:
         done = threading.Event()
         box = {}
-        self._render_q.put((view, int(width), int(height), box, done))
+        self._request_render((view, int(width), int(height), box, done))
         if not done.wait(timeout):
             raise TimeoutError("render timed out")
         if "error" in box:
@@ -2310,7 +2440,12 @@ class SimCore:
         renderers: dict = {}
         rdata = mujoco.MjData(self.model)
         while True:
-            view, w, h, box, done = self._render_q.get()
+            request = self._render_q.get()
+            if request is None:   # close(): a GL context must be freed on the thread that uses it
+                for r in renderers.values():
+                    r.close()
+                return
+            view, w, h, box, done = request
             try:
                 if view == "eye_rgbd":
                     with self.lock:
@@ -2318,9 +2453,7 @@ class SimCore:
                     mujoco.mj_forward(self.model, rdata)
                     for key, depth in (((w, h, "rgb"), False), ((w, h, "depth"), True)):
                         if key not in renderers:
-                            self.model.vis.global_.offwidth = max(self.model.vis.global_.offwidth, w)
-                            self.model.vis.global_.offheight = max(self.model.vis.global_.offheight, h)
-                            renderers[key] = mujoco.Renderer(self.model, h, w)
+                            renderers[key] = self._new_renderer(w, h)
                             if depth:
                                 renderers[key].enable_depth_rendering()
                     cid = self.model.camera("eye").id
@@ -2337,9 +2470,7 @@ class SimCore:
                     rx, ry, yaw = self.robot_xy_yaw()
                 mujoco.mj_forward(self.model, rdata)
                 if (w, h) not in renderers:
-                    self.model.vis.global_.offwidth = max(self.model.vis.global_.offwidth, w)
-                    self.model.vis.global_.offheight = max(self.model.vis.global_.offheight, h)
-                    renderers[(w, h)] = mujoco.Renderer(self.model, h, w)
+                    renderers[(w, h)] = self._new_renderer(w, h)
                 r = renderers[(w, h)]
                 cam = mujoco.MjvCamera()
                 fovy = self.model.vis.global_.fovy

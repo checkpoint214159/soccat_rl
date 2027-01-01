@@ -28,6 +28,10 @@ COLOR_RGB = {"red": (0.9, 0.2, 0.2), "blue": (0.2, 0.4, 0.95), "green": (0.2, 0.
 SIZE_CLASSES = (("small_cube", 0.030, 0.015), ("cube", 0.050, 0.025), ("ball", 0.060, 0.03), ("big_box", 0.100, 0.05),
                 ("big_ball", 0.135, 0.07), ("crate", 0.160, 0.08), ("big_crate", 0.200, 0.10))
 MAX_RANGE, FLOOR_EPS, MIN_PIXELS = 2.5, 0.006, 12
+# Colour-blob labels, plus the YOLO aliases that stay compatible with go_to_object / kick / push.
+PLAYGROUND_KINDS = frozenset({
+    "small_cube", "cube", "ball", "big_box", "big_ball", "crate", "big_crate", "screwdriver",
+})
 
 
 def _hue(rgb: np.ndarray) -> np.ndarray:
@@ -116,14 +120,25 @@ class ObjectMemory:
     def __init__(self):
         self.objects: dict[str, dict] = {}
 
-    def update(self, detections: list[dict], t: float, fov_check=None):
+    def update(self, detections: list[dict], t: float, fov_check=None, asked: set[str] | None = None):
         """Associate each detection with a remembered object of the same colour within 10 cm (whatever kind it
-        was labelled), so one odd view cannot create a phantom; the kind is a running vote over views."""
+        was labelled), so one odd view cannot create a phantom; the kind is a running vote over views.
+        `asked`: the text queries of this look; an object found by another query is not missed for being unseen."""
         seen = set()
         for d in detections:
             p = np.array(d["position"])
-            near = [k for k, o in self.objects.items() if o["color"] == d["color"] and k not in seen
-                    and np.linalg.norm(np.array(o["position"][:2]) - p[:2]) < 0.10]
+            d_open = d["kind"] not in PLAYGROUND_KINDS
+            near = []
+            for k, o in self.objects.items():
+                if k in seen or np.linalg.norm(np.array(o["position"][:2]) - p[:2]) >= 0.10:
+                    continue
+                o_open = o["kind"] not in PLAYGROUND_KINDS
+                # playground props still associate by colour; open-vocab labels only match the same kind
+                if d_open or o_open:
+                    if o["kind"] == d["kind"]:
+                        near.append(k)
+                elif o["color"] == d["color"]:
+                    near.append(k)
             key = min(near, key=lambda k: np.linalg.norm(np.array(self.objects[k]["position"][:2]) - p[:2])) \
                 if near else None
             if key is None:
@@ -135,14 +150,23 @@ class ObjectMemory:
                 if t - o["last_seen_s"] < 1.0:
                     p = 0.5 * p + 0.5 * np.array(o["position"])    # light smoothing of a tracked object
             kind = max(votes, key=votes.get)
-            oid = f"{kind}_{d['color']}"
+            if kind in PLAYGROUND_KINDS:
+                oid = f"{kind}_{d['color']}"
+            else:
+                base = d.get("id") or kind
+                oid, n = base, 2
+                while oid in self.objects:
+                    oid = f"{base}_{n}"
+                    n += 1
             # a rigid thing never shrinks: one view end-on sees less of it than another side-on
             half = max(d["half_m"], o["half_m"]) if key is not None and "half_m" in o else d["half_m"]
             self.objects[oid] = {**d, "id": oid, "kind": kind, "votes": votes, "half_m": half,
                                  "position": [float(v) for v in p], "last_seen_s": t}
             seen.add(oid)
         if fov_check is not None:   # an object that should be in view but was not seen is gone (moved / removed)
-            for oid in [k for k, o in self.objects.items() if k not in seen and fov_check(o["position"])]:
+            for oid in [k for k, o in self.objects.items() if k not in seen
+                        and (asked is None or o.get("query") is None or o["query"] in asked)
+                        and fov_check(o["position"])]:
                 self.objects[oid]["missing"] = self.objects[oid].get("missing", 0) + 1
                 if self.objects[oid]["missing"] >= 3:
                     del self.objects[oid]
