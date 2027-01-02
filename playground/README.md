@@ -272,6 +272,42 @@ curl localhost:8765/image?view=eye -o eye.png
 
 The full list of routes is in `api.py`.
 
+## Where am I: floor odometry (prototype)
+
+`floor_odometry.py` estimates where the robot is from what the real robot has: the eye camera, the IMU board's
+orientation (no acceleration) and the joint angles. The joint angles and the IMU orientation give the camera's height
+over the floor and where it points, head turns included. Corners on the floor are tracked between frames, and each
+one cut with the floor plane says how far the camera moved. The robot's runtime today only adds up the commanded speed
+(`control.py`), which cannot see slipping, shoves or a wrong speed gain.
+
+```bash
+uv pip install opencv-python-headless        # not a dependency of the repo
+MUJOCO_GL=egl PYTHONPATH=src:playground python playground/eval_floor_odometry.py --floor textured
+```
+
+`eval_floor_odometry.py` walks the robot along test routes and compares both estimates with the simulated truth.
+`--floor textured` swaps the checkerboard for a fine wood-like texture, closer to a real floor; `--floor checker`
+keeps the playground's big repeating tiles, a hard case. Final error as a share of the distance walked (2027-01-02,
+20 frames/s, 320x240):
+
+| Route | Path | Floor odometry, textured | Floor odometry, checker | Dead reckoning |
+|---|---|---|---|---|
+| straight | 3.1 m | 1.2% | 2.9% | 1.9% |
+| arc | 3.6 m | 0.6% | 1.0% | 2.0% |
+| square | 4.1 m | 0.1% | 0.1% | 1.4% |
+| sidestep | 3.1 m | 0.6% | 0.9% | 3.8% |
+| head_sweep (head turning while walking) | 3.6 m | 1.0% | 1.9% | 2.5% |
+| pushed (three 4 N sideways shoves) | 1.7 m | 1.2% | | 5.7% |
+| props (boxes beside the path) | 2.7 m | 0.7% | | 2.3% |
+
+Worst error along the way, textured floor: 2-4 cm for floor odometry, up to 0.41 m for dead reckoning (sidestep).
+Dead reckoning has it easy here: its forward gain (0.92) was measured in this simulator. An update takes about 2 ms on
+one laptop core. At 10 frames/s or 160x120 it still beats dead reckoning, except with the head turning fast.
+
+Limits: a flat floor with some texture (steps, the table and blank floors are not handled); it drifts slowly like any
+odometry (no map); on the robot the IMU heading drifts too (`--yaw-drift-deg-min` simulates it); not in the runtime
+yet.
+
 ## Adding a policy (or a better algorithm later)
 
 `policies.json` lists the named policies; the `default` key picks the one used at start-up.
